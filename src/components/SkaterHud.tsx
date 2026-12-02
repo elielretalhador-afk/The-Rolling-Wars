@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Swords,
   ZapOff,
+  Share2,
 } from 'lucide-react';
 import { ActivitySession, Challenge, SessionStatus, SkateRoute, UserProfile, Zone, ZoneConquestProgress, UserEnergy } from '../types';
 import { EnergyService } from '../services/energyService';
@@ -60,6 +61,8 @@ interface SkaterHudProps {
   isRedoMode?: boolean;
   onStartRedoRoute?: (session: ActivitySession) => void;
   onExitRedoMode?: () => void;
+  isRouteZoomAnimating?: boolean;
+  onShareRoute?: (session: ActivitySession) => void;
   onOpenRotas?: () => void;
   onOpenDesafios?: () => void;
   onOpenNearbyZones?: () => void;
@@ -101,6 +104,8 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
   isRedoMode = false,
   onStartRedoRoute,
   onExitRedoMode,
+  isRouteZoomAnimating = false,
+  onShareRoute,
   onOpenRotas,
   onOpenDesafios,
   onOpenNearbyZones,
@@ -445,9 +450,32 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
         )}
 
         {/* Viewed Historical Session Floating Info Card / Redo Route */}
-        {viewedHistoricalSession && !isSessionActive && (
+        {viewedHistoricalSession && !isSessionActive && isRouteZoomAnimating && (
+          <div className="pointer-events-auto mt-1 animate-in fade-in zoom-in-95 duration-300">
+            <div className="p-3 rounded-2xl bg-[#090d12]/95 border-2 border-[#fce803] shadow-[0_0_35px_rgba(252,232,3,0.5)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#fce803] text-black flex items-center justify-center animate-spin shrink-0">
+                  <Navigation className="w-4 h-4" />
+                </div>
+                <div className="flex flex-col min-w-0">
+                  <span className="text-xs font-black uppercase text-[#fce803] font-display tracking-wider animate-pulse truncate">
+                    ENQUADRANDO TRAJETO COMPLETO...
+                  </span>
+                  <span className="text-[10px] text-slate-300 font-mono-stat truncate">
+                    Animando câmera e iluminando rota no mapa
+                  </span>
+                </div>
+              </div>
+              <span className="px-2 py-1 rounded-lg bg-[#fce803]/20 border border-[#fce803]/40 text-[#fce803] font-mono-stat text-[10px] font-bold animate-pulse shrink-0">
+                ZOOM
+              </span>
+            </div>
+          </div>
+        )}
+
+        {viewedHistoricalSession && !isSessionActive && !isRouteZoomAnimating && (
           <div className="pointer-events-auto mt-1">
-            <div className="p-3.5 rounded-2xl bg-[#090d12]/95 border-2 border-[#fce803] shadow-[0_0_30px_rgba(252,232,3,0.35)]  flex flex-col gap-2.5 animate-in fade-in slide-in-from-top-2">
+            <div className="p-3.5 rounded-2xl bg-[#090d12]/95 border-2 border-[#fce803] shadow-[0_0_30px_rgba(252,232,3,0.35)] flex flex-col gap-2.5 animate-in fade-in slide-in-from-top-2">
               {/* Header Info */}
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -486,27 +514,43 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
                 )}
               </div>
 
-              {/* Action area: "REFAZER ROTA" or Navigation state info */}
+              {/* Action area: "REFAZER ROTA", "COMPARTILHAR" or Navigation state info */}
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
                 {!isRedoMode ? (
-                  <>
-                    <span className="text-[10px] text-slate-400 font-mono-stat flex items-center gap-1">
+                  <div className="w-full flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[10px] text-slate-400 font-mono-stat flex items-center gap-1 shrink-0">
                       <MapPin className="w-3 h-3 text-[#fce803]" />
                       {(viewedHistoricalSession.gpsPoints?.length ?? viewedHistoricalSession.track?.length ?? 0)} pts no percurso
                     </span>
-                    {onStartRedoRoute && (
-                      <button
-                        type="button"
-                        id="btn-start-redo-route"
-                        onClick={() => onStartRedoRoute(viewedHistoricalSession)}
-                        className="px-3.5 py-1.5 rounded-xl bg-[#fce803] hover:bg-[#fce803]/90 text-black font-black text-xs font-mono-stat border border-[#fce803] shadow-[0_0_15px_rgba(252,232,3,0.4)] active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer"
-                        title="Entrar no modo de repetição deste percurso"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>REFAZER ROTA</span>
-                      </button>
-                    )}
-                  </>
+
+                    <div className="flex items-center gap-2 ml-auto">
+                      {onShareRoute && (
+                        <button
+                          type="button"
+                          id="btn-hud-share-route"
+                          onClick={() => onShareRoute(viewedHistoricalSession)}
+                          className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs font-mono-stat border border-white/20 active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+                          title="Compartilhar rota no feed ou para um amigo"
+                        >
+                          <Share2 className="w-3.5 h-3.5 text-[#fce803]" />
+                          <span>Compartilhar</span>
+                        </button>
+                      )}
+
+                      {onStartRedoRoute && (
+                        <button
+                          type="button"
+                          id="btn-start-redo-route"
+                          onClick={() => onStartRedoRoute(viewedHistoricalSession)}
+                          className="px-3.5 py-1.5 rounded-xl bg-[#fce803] hover:bg-[#fce803]/90 text-black font-black text-xs font-mono-stat border border-[#fce803] shadow-[0_0_15px_rgba(252,232,3,0.4)] active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer"
+                          title="Entrar no modo de repetição deste percurso"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>REFAZER ROTA</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <div className="w-full flex items-center justify-between gap-2">
                     <span className="text-[10px] text-[#fce803] font-mono-stat font-semibold flex items-center gap-1">
@@ -965,17 +1009,17 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
       {/* ========================================================================= */}
       {!isSessionActive && !selectedZone && (!selectedChallenge || isChallengeBannerMinimized) && !selectedRoute && (
         <div className="absolute bottom-3 inset-x-3 z-20 pointer-events-none">
-          <div className="pointer-events-auto max-w-md mx-auto flex items-center justify-between gap-3 p-2.5 rounded-[32px] bg-[#000000]/95 border-2 border-[#fce803] shadow-[0_0_20px_rgba(252,232,3,0.3)] ">
+          <div className="pointer-events-auto w-full max-w-md mx-auto flex items-center justify-between gap-2 p-2 rounded-[26px] bg-[#000000]/95 border-2 border-[#fce803] shadow-[0_0_20px_rgba(252,232,3,0.3)] overflow-hidden">
             
             {/* LEFT: ROTA */}
             {onOpenRotas && (
               <button
                 type="button"
                 onClick={onOpenRotas}
-                className="flex flex-col items-center justify-center p-2 rounded-2xl bg-[#ea580c]/30 hover:bg-[#ea580c]/50 border border-[#ea580c]/60 hover:border-[#ea580c] transition-all active:scale-95 shrink-0 min-w-[70px] cursor-pointer"
+                className="flex flex-col items-center justify-center py-2 px-1.5 rounded-[18px] bg-[#ea580c]/30 hover:bg-[#ea580c]/50 border border-[#ea580c]/60 hover:border-[#ea580c] transition-all active:scale-95 shrink-0 w-[64px] sm:w-[76px] cursor-pointer"
               >
-                <Navigation className="w-5 h-5 text-white mb-1" />
-                <span className="text-[10px] font-black text-slate-100 uppercase font-mono-stat tracking-wider">Rota</span>
+                <Navigation className="w-5 h-5 text-white mb-1 shrink-0" />
+                <span className="text-[10px] font-black text-slate-100 uppercase font-mono-stat tracking-tight sm:tracking-wider whitespace-nowrap">Rota</span>
               </button>
             )}
 
@@ -986,12 +1030,12 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
                   type="button"
                   id="btn-start-skate-session-empty"
                   onClick={onOpenEnergy || onStartSession}
-                  className="flex-1 py-3 px-4 rounded-2xl bg-red-950/60 border-2 border-red-500/80 text-red-300 font-black text-base uppercase font-display tracking-wider flex items-center justify-center cursor-pointer select-none active:scale-95 shadow-[0_0_15px_rgba(239,68,68,0.3)] transition-all"
+                  className="flex-1 min-w-0 py-3 px-2 sm:px-4 rounded-[18px] bg-red-950/60 border-2 border-red-500/80 text-red-300 font-black text-sm sm:text-base uppercase font-display tracking-wide sm:tracking-wider flex items-center justify-center cursor-pointer select-none active:scale-95 shadow-[0_0_15px_rgba(239,68,68,0.3)] transition-all"
                   title="Você está sem energia. Toque para recarregar."
                 >
-                  <div className="flex items-center gap-2">
-                    <ZapOff className="w-5 h-5 text-red-400" />
-                    <span className="mt-0.5">SEM ENERGIA</span>
+                  <div className="flex items-center justify-center gap-1.5 sm:gap-2 min-w-0">
+                    <ZapOff className="w-4 h-4 sm:w-5 sm:h-5 text-red-400 shrink-0" />
+                    <span className="mt-0.5 truncate">SEM ENERGIA</span>
                   </div>
                 </button>
               ) : (
@@ -999,12 +1043,12 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
                   type="button"
                   id="btn-start-skate-session"
                   onClick={onStartSession}
-                  className="flex-1 py-3 px-4 rounded-2xl bg-[#fce803] text-black font-black text-lg uppercase font-display tracking-widest flex items-center justify-center cursor-pointer select-none active:scale-95 shadow-[0_0_20px_rgba(252,232,3,0.4)] transition-all"
+                  className="flex-1 min-w-0 py-3 px-2 sm:px-4 rounded-[18px] bg-[#fce803] text-black font-black text-base sm:text-lg uppercase font-display tracking-wider sm:tracking-widest flex items-center justify-center cursor-pointer select-none active:scale-95 shadow-[0_0_20px_rgba(252,232,3,0.4)] transition-all"
                   style={{ borderBottom: '4px solid #c4b502' }}
                 >
-                  <div className="flex items-center gap-2">
-                    <Play className="w-5 h-5 fill-current stroke-[3]" />
-                    <span className="mt-0.5">INICIAR</span>
+                  <div className="flex items-center justify-center gap-1.5 sm:gap-2 min-w-0">
+                    <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current stroke-[3] shrink-0" />
+                    <span className="mt-0.5 truncate">INICIAR</span>
                   </div>
                 </button>
               )
@@ -1015,10 +1059,10 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
               <button
                 type="button"
                 onClick={onOpenDesafios}
-                className="flex flex-col items-center justify-center p-2 rounded-2xl bg-[#ea580c]/30 hover:bg-[#ea580c]/50 border border-[#ea580c]/60 hover:border-[#ea580c] transition-all active:scale-95 shrink-0 min-w-[70px] cursor-pointer"
+                className="flex flex-col items-center justify-center py-2 px-1.5 rounded-[18px] bg-[#ea580c]/30 hover:bg-[#ea580c]/50 border border-[#ea580c]/60 hover:border-[#ea580c] transition-all active:scale-95 shrink-0 w-[64px] sm:w-[76px] cursor-pointer"
               >
-                <Swords className="w-5 h-5 text-white mb-1" />
-                <span className="text-[10px] font-black text-slate-100 uppercase font-mono-stat tracking-wider">Desafio</span>
+                <Swords className="w-5 h-5 text-white mb-1 shrink-0" />
+                <span className="text-[10px] font-black text-slate-100 uppercase font-mono-stat tracking-tight sm:tracking-wider whitespace-nowrap">Desafio</span>
               </button>
             )}
 

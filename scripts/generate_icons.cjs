@@ -62,6 +62,27 @@ function generateIconsForRes(resDir) {
     execSync(`convert -size ${d.fgSize}x${d.fgSize} xc:none \\( "${logoPath}" -resize ${d.fgLogo}x${d.fgLogo} \\) -gravity center -composite "${path.join(dir, 'ic_launcher_foreground.png')}"`);
   }
 
+  // Standard Notification smallIcon for ForegroundService and push notifications
+  const NOTIF_DENSITIES = [
+    { name: 'mdpi', size: 24 },
+    { name: 'hdpi', size: 36 },
+    { name: 'xhdpi', size: 48 },
+    { name: 'xxhdpi', size: 72 },
+    { name: 'xxxhdpi', size: 96 },
+  ];
+  const baseDrawableDir = path.join(resDir, 'drawable');
+  if (!fs.existsSync(baseDrawableDir)) fs.mkdirSync(baseDrawableDir, { recursive: true });
+  try {
+    execSync(`convert "${logoPath}" -resize 48x48 -background none -gravity center -extent 48x48 "${path.join(baseDrawableDir, 'ic_stat_name.png')}"`);
+    for (const nd of NOTIF_DENSITIES) {
+      const ndDir = path.join(resDir, `drawable-${nd.name}`);
+      if (!fs.existsSync(ndDir)) fs.mkdirSync(ndDir, { recursive: true });
+      execSync(`convert "${logoPath}" -resize ${nd.size}x${nd.size} -background none -gravity center -extent ${nd.size}x${nd.size} "${path.join(ndDir, 'ic_stat_name.png')}"`);
+    }
+  } catch (e) {
+    console.error('Error generating notification icons:', e.message);
+  }
+
   // Update background color in values/ic_launcher_background.xml
   const valuesDir = path.join(resDir, 'values');
   if (fs.existsSync(valuesDir)) {

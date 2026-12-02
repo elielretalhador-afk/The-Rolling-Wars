@@ -172,7 +172,7 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
                   CENTRAL DE ATIVIDADES
                 </h3>
                 <span className="px-1.5 py-0.5 rounded bg-yellow-400/20 text-yellow-300 border border-yellow-400/40 text-[9px] font-mono-stat font-bold">
-                  FEED
+                  COMUNIDADE
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 font-sans">

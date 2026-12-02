@@ -8,7 +8,11 @@ const config: CapacitorConfig = {
     FirebaseAuthentication: {
       skipNativeAuth: false,
       providers: ['google.com'],
-    }
+    },
+    LocalNotifications: {
+      smallIcon: 'ic_stat_name',
+      iconColor: '#fce803',
+    },
   }
 };
 

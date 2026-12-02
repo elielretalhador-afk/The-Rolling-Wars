@@ -1,4 +1,4 @@
-import { db, functions } from '../lib/firebase';
+import { db, auth, functions, logFirestoreError, OperationType } from '../lib/firebase';
 import { collection, doc, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { UserEnergy, EnergyTransaction } from '../types';
@@ -62,6 +62,11 @@ export class EnergyService {
       if (cached) callback(cached);
     });
 
+    if (!auth.currentUser || auth.currentUser.uid !== userId) {
+      return () => {};
+    }
+
+    const path = `users/${userId}/energy/main`;
     const docRef = doc(db, 'users', userId, 'energy', 'main');
     return onSnapshot(
       docRef,
@@ -83,6 +88,7 @@ export class EnergyService {
         }
       },
       (error) => {
+        logFirestoreError(error, OperationType.GET, path);
         console.warn('[EnergyService] Falha na escuta Firestore, mantendo cache local:', error);
       }
     );
@@ -95,6 +101,12 @@ export class EnergyService {
     userId: string,
     callback: (transactions: EnergyTransaction[]) => void
   ): () => void {
+    if (!auth.currentUser || auth.currentUser.uid !== userId) {
+      callback([]);
+      return () => {};
+    }
+
+    const path = `users/${userId}/energyTransactions`;
     const q = query(
       collection(db, 'users', userId, 'energyTransactions'),
       orderBy('createdAt', 'desc'),
@@ -111,6 +123,7 @@ export class EnergyService {
         callback(txs);
       },
       (err) => {
+        logFirestoreError(err, OperationType.LIST, path);
         console.warn('[EnergyService] Erro ao assinar transações:', err);
       }
     );

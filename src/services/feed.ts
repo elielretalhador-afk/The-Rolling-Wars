@@ -1,12 +1,37 @@
-import { Activity, ActivityType, ActivityVisibility, UserProfile, SkateSession, PaginatedResult } from '../types';
+import { Activity, ActivityType, ActivityVisibility, UserProfile, SkateSession, PaginatedResult, SocialReactionType, ActivityComment } from '../types';
 
 const ACTIVITIES_DB_KEY = 'urbanozeiro_activities';
+const COMMENTS_DB_KEY = 'urbanozeiro_feed_comments';
+const REACTIONS_DB_KEY = 'urbanozeiro_feed_reactions';
 
 export const FeedService = {
   getActivitiesDB(): Activity[] {
     try {
       const data = localStorage.getItem(ACTIVITIES_DB_KEY);
-      return data ? JSON.parse(data) : [];
+      if (!data) return [];
+      const activities: Activity[] = JSON.parse(data);
+
+      const cleaned = activities.filter((act) => {
+        if (!act || !act.id) return false;
+        if (act.id.startsWith('act_mock_') || act.id.startsWith('mock_')) return false;
+        if (act.type === 'SESSION_COMPLETED') {
+          const dist = act.metadata?.distanceKm;
+          const desc = act.description || '';
+          if (
+            dist === 0 ||
+            dist === 0.0 ||
+            (dist === undefined && (desc.includes('0.0 km') || desc.includes('0 km')))
+          ) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      if (cleaned.length !== activities.length) {
+        localStorage.setItem(ACTIVITIES_DB_KEY, JSON.stringify(cleaned));
+      }
+      return cleaned;
     } catch (e) {
       return [];
     }
@@ -14,6 +39,33 @@ export const FeedService = {
 
   saveActivitiesDB(db: Activity[]) {
     localStorage.setItem(ACTIVITIES_DB_KEY, JSON.stringify(db));
+  },
+
+  getCommentsDB(): Record<string, ActivityComment[]> {
+    try {
+      const data = localStorage.getItem(COMMENTS_DB_KEY);
+      return data ? JSON.parse(data) : {};
+    } catch (e) {
+      return {};
+    }
+  },
+
+  saveCommentsDB(db: Record<string, ActivityComment[]>) {
+    localStorage.setItem(COMMENTS_DB_KEY, JSON.stringify(db));
+  },
+
+  getUserReactionsDB(): Record<string, Record<string, SocialReactionType>> {
+    // Structure: { [activityId]: { [userId]: 'curtir' | 'fogo' | ... } }
+    try {
+      const data = localStorage.getItem(REACTIONS_DB_KEY);
+      return data ? JSON.parse(data) : {};
+    } catch (e) {
+      return {};
+    }
+  },
+
+  saveUserReactionsDB(db: Record<string, Record<string, SocialReactionType>>) {
+    localStorage.setItem(REACTIONS_DB_KEY, JSON.stringify(db));
   },
 
   createActivity(activity: Omit<Activity, 'id' | 'createdAt' | 'likesCount' | 'commentsCount'>): Activity {
@@ -25,14 +77,26 @@ export const FeedService = {
       likesCount: 0,
       hasLiked: false,
       commentsCount: 0,
-      reactions: {},
+      reactions: { fogo: 0, riso: 0, deboche: 0, trofeu: 0, uau: 0, raiva: 0 },
     };
     db.unshift(newActivity); // Add to beginning (most recent)
     this.saveActivitiesDB(db);
     return newActivity;
   },
 
-  createSkateSessionActivity(session: SkateSession, user: UserProfile): Activity {
+  createSkateSessionActivity(session: SkateSession, user: UserProfile): Activity | null {
+    // Validação rígida FASE 5.9C: Sessões de 0.0 km ou sem deslocamento não geram atividade pública
+    if (!session || session.distanceKm < 0.05) {
+      return null;
+    }
+
+    // Idempotência FASE 5.9C: Evita posts duplicados para a mesma sessão
+    const existing = this.getActivitiesDB();
+    const duplicate = existing.find((a) => a.relatedId === session.id);
+    if (duplicate) {
+      return duplicate;
+    }
+
     return this.createActivity({
       playerId: user.id,
       authId: user.authId,
@@ -108,21 +172,161 @@ export const FeedService = {
     });
   },
 
-  getFeed(currentUserId: string, followingIds: string[]): Activity[] {
+  getFeed(currentUserId: string, followingIds: string[], friendIds: string[] = []): Activity[] {
     const db = this.getActivitiesDB();
+    const commentsDB = this.getCommentsDB();
+    const userReactionsDB = this.getUserReactionsDB();
     
-    // Tag activities contextually
-    return db.map(act => ({
-      ...act,
-      isOwnActivity: act.playerId === currentUserId,
-      isFollowing: followingIds.includes(act.playerId),
-    }));
+    // Tag activities contextually and attach comments & user reactions
+    return db.map(act => {
+      const actReactions = userReactionsDB[act.id] || {};
+      const userReaction = actReactions[currentUserId];
+      const comments = commentsDB[act.id] || [];
+
+      // Compute total reaction counts if available
+      const counts: Record<string, number> = { fogo: 0, riso: 0, deboche: 0, trofeu: 0, uau: 0, raiva: 0, curtir: 0, patins: 0 };
+      Object.values(actReactions).forEach(r => {
+        if (counts[r] !== undefined) counts[r]++;
+      });
+      const totalReactions = Object.values(counts).reduce((a, b) => a + b, 0);
+
+      return {
+        ...act,
+        isOwnActivity: act.playerId === currentUserId,
+        isFollowing: followingIds.includes(act.playerId),
+        isFriend: friendIds.includes(act.playerId),
+        reactions: totalReactions > 0 ? counts : (act.reactions || counts),
+        userReaction: userReaction,
+        hasLiked: !!userReaction || act.hasLiked,
+        likesCount: totalReactions > 0 ? totalReactions : (act.likesCount || 0),
+        commentsCount: comments.length > 0 ? comments.length : (act.commentsCount || 0),
+        commentsList: comments,
+      };
+    });
   },
   
-  getFollowingFeed(currentUserId: string, followingIds: string[]): Activity[] {
-    return this.getFeed(currentUserId, followingIds).filter(
+  getFollowingFeed(currentUserId: string, followingIds: string[], friendIds: string[] = []): Activity[] {
+    return this.getFeed(currentUserId, followingIds, friendIds).filter(
       act => act.isOwnActivity || act.isFollowing
     );
+  },
+
+  getFriendsOnlyFeed(currentUserId: string, followingIds: string[], friendIds: string[]): Activity[] {
+    return this.getFeed(currentUserId, followingIds, friendIds).filter(
+      act => act.isOwnActivity || act.isFriend
+    );
+  },
+
+  setReaction(activityId: string, userId: string, reactionType: SocialReactionType | null): { userReaction: SocialReactionType | null; counts: Record<string, number> } {
+    const db = this.getActivitiesDB();
+    const act = db.find(a => a.id === activityId);
+    const userReactionsDB = this.getUserReactionsDB();
+    if (!userReactionsDB[activityId]) {
+      userReactionsDB[activityId] = {};
+    }
+
+    if (reactionType === null) {
+      delete userReactionsDB[activityId][userId];
+    } else {
+      userReactionsDB[activityId][userId] = reactionType;
+    }
+    this.saveUserReactionsDB(userReactionsDB);
+
+    // Recompute counts
+    const counts: Record<string, number> = { fogo: 0, riso: 0, deboche: 0, trofeu: 0, uau: 0, raiva: 0, curtir: 0, patins: 0 };
+    Object.values(userReactionsDB[activityId]).forEach(r => {
+      if (counts[r] !== undefined) counts[r]++;
+    });
+    const totalLikes = Object.values(counts).reduce((a, b) => a + b, 0);
+
+    if (act) {
+      act.reactions = counts;
+      act.likesCount = totalLikes;
+      act.hasLiked = !!userReactionsDB[activityId][userId];
+      this.saveActivitiesDB(db);
+    }
+
+    return {
+      userReaction: reactionType,
+      counts
+    };
+  },
+
+  addComment(activityId: string, comment: Omit<ActivityComment, 'id' | 'createdAt' | 'reactions'>): ActivityComment {
+    const commentsDB = this.getCommentsDB();
+    if (!commentsDB[activityId]) {
+      commentsDB[activityId] = [];
+    }
+
+    const newComment: ActivityComment = {
+      ...comment,
+      id: `comm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      createdAt: new Date().toISOString(),
+      reactions: { fogo: 0, riso: 0 },
+      replies: [],
+    };
+
+    if (comment.parentId) {
+      // Find parent comment and append to its replies
+      const parent = commentsDB[activityId].find(c => c.id === comment.parentId);
+      if (parent) {
+        if (!parent.replies) parent.replies = [];
+        parent.replies.push(newComment);
+      } else {
+        commentsDB[activityId].push(newComment);
+      }
+    } else {
+      commentsDB[activityId].push(newComment);
+    }
+
+    this.saveCommentsDB(commentsDB);
+
+    // Update activity commentsCount
+    const db = this.getActivitiesDB();
+    const act = db.find(a => a.id === activityId);
+    if (act) {
+      act.commentsCount = (act.commentsCount || 0) + 1;
+      this.saveActivitiesDB(db);
+    }
+
+    return newComment;
+  },
+
+  reactToComment(activityId: string, commentId: string, userId: string, reactionType: SocialReactionType): ActivityComment | null {
+    const commentsDB = this.getCommentsDB();
+    const list = commentsDB[activityId] || [];
+
+    const findAndReact = (items: ActivityComment[]): ActivityComment | null => {
+      for (const item of items) {
+        if (item.id === commentId) {
+          if (!item.reactions) item.reactions = {};
+          if (item.userReaction === reactionType) {
+            // Remove reaction
+            item.reactions[reactionType] = Math.max(0, (item.reactions[reactionType] || 1) - 1);
+            item.userReaction = undefined;
+          } else {
+            // Add or replace reaction
+            if (item.userReaction && item.reactions[item.userReaction]) {
+              item.reactions[item.userReaction] = Math.max(0, item.reactions[item.userReaction] - 1);
+            }
+            item.reactions[reactionType] = (item.reactions[reactionType] || 0) + 1;
+            item.userReaction = reactionType;
+          }
+          return item;
+        }
+        if (item.replies && item.replies.length > 0) {
+          const found = findAndReact(item.replies);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+
+    const updated = findAndReact(list);
+    if (updated) {
+      this.saveCommentsDB(commentsDB);
+    }
+    return updated;
   },
 
   
@@ -199,57 +403,18 @@ export const FeedService = {
   },
 
   seedMockActivitiesIfEmpty(user: UserProfile) {
+    // Desativado na FASE 5.9C: não injetar mais publicações mock ou artificiais.
+    // Preserva feed limpo e transparente para interações e postagens reais dos usuários.
+    return;
+  },
+
+  toggleLike(activityId: string): boolean {
     const db = this.getActivitiesDB();
-    if (db.length === 0) {
-      const mocks: Activity[] = [
-        {
-          id: 'act_mock_1',
-          playerId: 'usr_mock_fox',
-          playerNickname: 'StreetFox',
-          playerAvatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-          playerTag: '#FOX99',
-          playerLevel: 14,
-          type: 'ZONE_CONQUERED',
-          visibility: 'PUBLIC',
-          title: 'Zona Conquistada',
-          description: 'StreetFox dominou a Praça Roosevelt com 87% de presença urbana.',
-          metadata: {
-            zoneName: 'Praça Roosevelt',
-            zoneId: 'zone_roosevelt',
-            dominancePercent: 87,
-          },
-          relatedId: 'zone_roosevelt',
-          createdAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
-          likesCount: 14,
-          hasLiked: false,
-          reactions: { '🔥': 8, '🛹': 6 },
-        },
-        {
-          id: 'act_mock_2',
-          playerId: 'usr_mock_blade',
-          playerNickname: 'BladeRunner',
-          playerAvatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-          playerTag: '#BLADE',
-          playerLevel: 18,
-          type: 'SESSION_COMPLETED',
-          visibility: 'PUBLIC',
-          title: 'Sessão Épica',
-          description: 'BladeRunner completou uma sessão noturna intensa.',
-          metadata: {
-            distanceKm: 15.4,
-            durationSeconds: 3600,
-            maxSpeedKmH: 42.5,
-            avgSpeedKmH: 15.4,
-            xpEarned: 450,
-            zonesConqueredCount: 2,
-          },
-          createdAt: new Date(Date.now() - 120 * 60 * 1000).toISOString(),
-          likesCount: 32,
-          hasLiked: true,
-          reactions: { '⚡': 12, '🏆': 5 },
-        }
-      ];
-      this.saveActivitiesDB(mocks);
-    }
+    const act = db.find(a => a.id === activityId);
+    if (!act) return false;
+    act.hasLiked = !act.hasLiked;
+    act.likesCount = Math.max(0, (act.likesCount || 0) + (act.hasLiked ? 1 : -1));
+    this.saveActivitiesDB(db);
+    return act.hasLiked;
   }
 };

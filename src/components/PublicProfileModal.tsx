@@ -68,6 +68,9 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
   isBlocked = false,
 }) => {
   const [showBlockConfirm, setShowBlockConfirm] = useState(false);
+  const [localStatus, setLocalStatus] = useState<'NONE' | 'PENDING_SENT' | 'PENDING_RECEIVED' | null>(null);
+
+  const effectiveStatus = localStatus ?? friendRequestStatus;
 
   if (!player) return null;
 
@@ -235,6 +238,13 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Bio do Jogador no Perfil Público */}
+          {(player.bio || (isOwnProfile && currentUser?.bio)) && (
+            <div className="mt-2.5 p-2.5 rounded-2xl bg-black/40 border border-white/5 text-xs text-slate-300 italic font-medium leading-relaxed text-center">
+              "{player.bio || (isOwnProfile ? currentUser?.bio : '')}"
+            </div>
+          )}
 
           {/* Social Stats: Followers & Following Counter */}
           <div className="grid grid-cols-2 gap-2 mt-3 p-2 rounded-2xl bg-black/40 border border-white/5 text-center">
@@ -487,22 +497,25 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
                   <UserCheck className="w-3.5 h-3.5 text-yellow-400" />
                   <span>AMIGOS ✓</span>
                 </button>
-              ) : friendRequestStatus === 'PENDING_SENT' ? (
+              ) : effectiveStatus === 'PENDING_SENT' ? (
                 <button
                   type="button"
                   id="btn-social-request-sent"
                   disabled
-                  className="py-2 px-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold font-mono-stat uppercase tracking-wider opacity-90 flex items-center justify-center gap-1"
+                  className="py-2 px-3 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-300 text-xs font-bold font-mono-stat uppercase tracking-wider opacity-90 flex items-center justify-center gap-1"
                 >
                   <Clock className="w-3.5 h-3.5 text-amber-400" />
                   <span>ENVIADA</span>
                 </button>
-              ) : friendRequestStatus === 'PENDING_RECEIVED' ? (
+              ) : effectiveStatus === 'PENDING_RECEIVED' ? (
                 <button
                   type="button"
                   id="btn-social-accept-friend"
-                  onClick={() => onAcceptFriendRequest && onAcceptFriendRequest(player.id || 'usr_unknown')}
-                  className="py-2 px-3 rounded-xl bg-yellow-500 text-black text-xs font-black font-mono-stat uppercase tracking-wider hover:bg-yellow-400 transition-all flex items-center justify-center gap-1 cursor-pointer shadow-[0_0_10px_#fce803]"
+                  onClick={() => {
+                    setLocalStatus(null);
+                    onAcceptFriendRequest && onAcceptFriendRequest(player.id || 'usr_unknown');
+                  }}
+                  className="py-2 px-3 rounded-xl bg-yellow-400 text-black text-xs font-black font-mono-stat uppercase tracking-wider hover:bg-yellow-300 transition-all flex items-center justify-center gap-1 cursor-pointer shadow-[0_0_10px_#fce803]"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
                   <span>ACEITAR</span>
@@ -511,8 +524,11 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
                 <button
                   type="button"
                   id="btn-social-add-friend"
-                  onClick={() => onSendFriendRequest && onSendFriendRequest(player.id || 'usr_unknown')}
-                  className="py-2 px-3 rounded-xl bg-yellow-400/15 border border-yellow-400/40 text-yellow-300 hover:bg-yellow-400/25 text-xs font-bold font-mono-stat uppercase tracking-wider transition-all flex items-center justify-center gap-1 cursor-pointer"
+                  onClick={() => {
+                    setLocalStatus('PENDING_SENT');
+                    onSendFriendRequest && onSendFriendRequest(player.id || 'usr_unknown');
+                  }}
+                  className="py-2 px-3 rounded-xl bg-yellow-400 text-black hover:bg-yellow-300 active:scale-95 text-xs font-black font-mono-stat uppercase tracking-wider transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
                   <span>ADICIONAR</span>

@@ -1,6 +1,6 @@
 {
   "name": "The Rolling Wars",
   "description": "Aplicativo de patins baseado em localização e gamificação. Patine. Conquiste. Desafie.",
-  "requestFramePermissions": ["geolocation"],
+  "requestFramePermissions": ["geolocation", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

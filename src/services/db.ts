@@ -143,7 +143,25 @@ export const DatabaseService = {
     const realSessions = loadedSessions.filter((s) => s && s.id && !s.id.startsWith('session_mock_') && !s.id.startsWith('mock_'));
 
     const loadedActivities = await loadIdb<PlayerPublicActivity[]>(KEYS.ACTIVITIES, []);
-    const realActivities = loadedActivities.filter((a) => a && a.id && !a.id.startsWith('act_mock_') && !a.id.startsWith('mock_'));
+    const realActivities = loadedActivities.filter((act) => {
+      const a = act as any;
+      if (!a || !a.id || a.id.startsWith('act_mock_') || a.id.startsWith('mock_')) return false;
+      if (a.type === 'SESSION_COMPLETED' || a.type === 'SKATE_SESSION') {
+        const dist = a.metadata?.distanceKm;
+        const desc = a.description || '';
+        if (
+          dist === 0 ||
+          dist === 0.0 ||
+          (dist === undefined && (desc.includes('0.0 km') || desc.includes('0 km')))
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (realActivities.length !== loadedActivities.length) {
+      saveIdb(KEYS.ACTIVITIES, realActivities).catch(() => {});
+    }
 
     const loadedRoutes = await loadIdb<any[]>(KEYS.ROUTES, []);
     const realRoutes = loadedRoutes.filter((r) => r && r.id && !r.id.startsWith('route_mock_') && !r.id.startsWith('mock_'));

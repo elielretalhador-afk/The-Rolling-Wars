@@ -45,6 +45,7 @@ export const CURRENT_USER: UserProfile = {
   nickname: 'BladeRunner_SP',
   tag: '#042',
   avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+  bio: 'Patinador urbano rasgando o asfalto de São Paulo. Especialista em descidas noturnas, retas velozes e conquista de zonas!',
   level: 14,
   xp: 3840,
   nextLevelXp: 5000,

@@ -1,7 +1,7 @@
 import { TelemetryService } from './services/telemetry';
 import { EconomyService } from './services/economyService';
 import { auth, db, functions } from './lib/firebase';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { onAuthStateChanged } from 'firebase/auth';
 import { fetchFeed } from './lib/feedService';
@@ -16,7 +16,8 @@ import {
 import { SegmentAttempt, SegmentOperation, UserEnergy } from './types';
 import { EnergyService, DEFAULT_USER_ENERGY } from './services/energyService';
 import { EnergyModal } from './components/EnergyModal';
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createNewPlayerProfile } from './utils/userProfileHelper';
 import { Geolocation } from '@capacitor/geolocation';
 import { Capacitor } from '@capacitor/core';
 import { ForegroundService } from '@capawesome-team/capacitor-android-foreground-service';
@@ -90,6 +91,7 @@ import { SeasonHubModal } from './components/SeasonHubModal';
 import { VirtualWalletModal } from './components/VirtualWalletModal';
 import { SecurityIntegrityModal } from './components/SecurityIntegrityModal';
 import { SocialHub } from './components/SocialHub';
+import { RouteShareModal } from './components/RouteShareModal';
 import { EquipmentSetupModal } from './components/EquipmentSetupModal';
 import { SearchDiscoveryModal } from './components/SearchDiscoveryModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -293,6 +295,7 @@ export default function App() {
     TelemetryService.logEvent({ eventName: 'app_started', category: 'APP' });
   }, []);
   const [authState, setAuthState] = useState<'LOADING' | 'AUTHENTICATED' | 'UNAUTHENTICATED' | 'ERROR'>('LOADING');
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(() => auth.currentUser?.uid || null);
   const [minSplashTimeElapsed, setMinSplashTimeElapsed] = useState(false);
   const [splashProgress, setSplashProgress] = useState(0);
   useEffect(() => {
@@ -313,36 +316,127 @@ export default function App() {
     } catch (e: any) {
       console.error('Error loading user profile', e);
     }
-    return CURRENT_USER;
+    return createNewPlayerProfile('usr_guest');
   });
   const userRef = useRef(user);
 
+  const loadUserProfileForId = useCallback(async (uid: string, fallbackInfo?: { email?: string; name?: string; username?: string; avatar?: string }) => {
+    const userCacheKey = `urbanozeiro_user_${uid}`;
+    let cachedProfile: UserProfile | null = null;
+    try {
+      const saved = localStorage.getItem(userCacheKey);
+      if (saved) {
+        cachedProfile = JSON.parse(saved);
+      }
+    } catch (e) {}
+
+    // Buscar documento específico deste usuário no Firestore
+    let firestoreData: any = null;
+    try {
+      const snap = await getDoc(doc(db, 'users', uid));
+      if (snap.exists()) {
+        firestoreData = snap.data();
+      }
+    } catch (e) {
+      console.warn('Aviso: Firestore lookup falhou ou offline:', e);
+    }
+
+    const resolvedEmail = firestoreData?.email || fallbackInfo?.email || cachedProfile?.email || '';
+    const resolvedName = firestoreData?.name || fallbackInfo?.name || firestoreData?.username || fallbackInfo?.username || cachedProfile?.name || 'Patinador';
+    const resolvedNickname = firestoreData?.username || fallbackInfo?.username || cachedProfile?.nickname || (resolvedName ? resolvedName.toLowerCase().replace(/\s+/g, '_') : 'patinador');
+    const resolvedAvatar = firestoreData?.avatar || fallbackInfo?.avatar || cachedProfile?.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${uid}`;
+    const resolvedBio = firestoreData?.bio !== undefined ? firestoreData.bio : (cachedProfile?.bio !== undefined ? cachedProfile.bio : 'Patinador urbano explorando a cidade e conquistando zonas!');
+
+    const baseProfile = cachedProfile || createNewPlayerProfile(uid, {
+      email: resolvedEmail,
+      name: resolvedName,
+      nickname: resolvedNickname,
+      avatar: resolvedAvatar,
+      bio: resolvedBio
+    });
+
+    const finalProfile: UserProfile = {
+      ...baseProfile,
+      id: uid,
+      authId: uid,
+      email: resolvedEmail,
+      name: resolvedName,
+      nickname: resolvedNickname,
+      avatar: resolvedAvatar,
+      bio: resolvedBio,
+      level: firestoreData?.level || baseProfile.level || 1,
+      xp: firestoreData?.xp !== undefined ? firestoreData.xp : (baseProfile.xp || 0),
+      totalXP: firestoreData?.totalXP !== undefined ? firestoreData.totalXP : (baseProfile.totalXP || 0),
+      totalKm: firestoreData?.totalKm !== undefined ? firestoreData.totalKm : (baseProfile.totalKm || 0),
+      coins: firestoreData?.coins !== undefined ? firestoreData.coins : (baseProfile.coins || 100),
+      clanId: firestoreData?.clanId || undefined,
+      clanTag: firestoreData?.clanTag || undefined,
+      clanRole: firestoreData?.clanRole || undefined,
+      crew: firestoreData?.crew || undefined,
+      streakDays: firestoreData?.streakDays !== undefined ? firestoreData.streakDays : baseProfile.streakDays,
+    };
+
+    setUser(finalProfile);
+    try {
+      localStorage.setItem(userCacheKey, JSON.stringify(finalProfile));
+      localStorage.setItem('urbanozeiro_user', JSON.stringify(finalProfile));
+    } catch (e) {}
+
+    if (resolvedEmail) {
+      setPlayerSettings((prev: any) => ({
+        ...prev,
+        account: {
+          ...prev.account,
+          email: resolvedEmail,
+        }
+      }));
+    }
+
+    setAuthState('AUTHENTICATED');
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await AuthService.logout();
+    localStorage.removeItem('urbanozeiro_user');
+    setUser(createNewPlayerProfile('usr_guest'));
+    setNotifications([]);
+    setAuthState('UNAUTHENTICATED');
+    setIsSettingsModalOpen(false);
+  }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      setFirebaseUid(firebaseUser?.uid || null);
       if (firebaseUser) {
-        setUser(prev => {
-          if (prev.authId === firebaseUser.uid && prev.id === firebaseUser.uid) return prev;
-          const updated = { ...prev, authId: firebaseUser.uid, id: firebaseUser.uid };
-          localStorage.setItem('urbanozeiro_user', JSON.stringify(updated));
-          TelemetryService.logEvent({ eventName: 'auth_success', category: 'AUTH', details: { uid: firebaseUser.uid } });
-          return updated;
+        TelemetryService.logEvent({ eventName: 'auth_success', category: 'AUTH', details: { uid: firebaseUser.uid } });
+        await loadUserProfileForId(firebaseUser.uid, {
+          email: firebaseUser.email || '',
+          name: firebaseUser.displayName || '',
+          avatar: firebaseUser.photoURL || undefined
         });
+
         // Dispara fila de sincronização agora que temos o Firebase Auth
         DatabaseService.processSyncQueue().catch(console.error);
-        // Atualiza as zonas no mapa
         DatabaseService.getZonesInRegion(null).then(z => setZones(z));
-} else {
-        // User is logged out
-        setAuthState('UNAUTHENTICATED');
-        if (localStorage.getItem('urbanozeiro_user')) {
-            localStorage.removeItem('urbanozeiro_user');
+      } else {
+        // Se o Firebase Auth está desconectado, verificar se há uma sessão de jogador local válida
+        const localSession = await AuthService.getCurrentUser();
+        if (localSession && localSession.uid) {
+          await loadUserProfileForId(localSession.uid, {
+            email: localSession.email,
+            name: localSession.name,
+            username: localSession.username,
+            avatar: localSession.avatar
+          });
+        } else {
+          setAuthState('UNAUTHENTICATED');
+          localStorage.removeItem('urbanozeiro_user');
+          setUser(createNewPlayerProfile('usr_guest'));
         }
-        setUser(prev => ({ ...prev, authId: undefined, id: 'usr_me' }));
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [loadUserProfileForId]);
 
     useEffect(() => {
     const handleOpenEq = () => setIsEquipmentModalOpen(true);
@@ -365,27 +459,29 @@ export default function App() {
       });
 
       
-      unsubscribeNotifs = SocialService.subscribeToNotifications(user.authId || user.id, (notifs) => {
-        const mappedNotifs = notifs.map(n => ({
-          id: n.id,
-          authId: n.recipientId,
-          type: n.type as AppNotificationType,
-          title: n.title || (n.type === "friend_request" ? "Nova Solicitação" : n.type === "friend_accept" ? "Amizade Aceita" : n.type === "new_record" ? "Novo Recorde!" : n.type === "record_beaten" ? "Seu recorde foi superado!" : "Notificação"),
-          message: n.message || "",
-          timeAgo: "agora",
-          timestamp: n.createdAt ? new Date(n.createdAt?.toMillis ? n.createdAt.toMillis() : Date.now()).toISOString() : new Date().toISOString(),
-          isRead: !!n.read,
-          actionType: n.actionType || (n.type === "cla" ? "open_clan_profile" : n.type === "friend_request" ? "open_social_hub" : n.type === "friend_accept" ? "open_profile" : "open_zone"),
-          actionPayload: n.actionPayload || (n.type === "cla" ? { clanId: n.clanId } : n.type === "friend_request" ? { tab: "friends" } : n.type === "friend_accept" ? { playerId: n.senderId } : {})
-        }));
-        setNotifications(mappedNotifs);
-      });
+      if (firebaseUid && firebaseUid === (user.authId || user.id)) {
+        unsubscribeNotifs = SocialService.subscribeToNotifications(firebaseUid, (notifs) => {
+          const mappedNotifs = notifs.map(n => ({
+            id: n.id,
+            authId: n.recipientId,
+            type: n.type as AppNotificationType,
+            title: n.title || (n.type === "friend_request" ? "Nova Solicitação" : n.type === "friend_accept" ? "Amizade Aceita" : n.type === "new_record" ? "Novo Recorde!" : n.type === "record_beaten" ? "Seu recorde foi superado!" : "Notificação"),
+            message: n.message || "",
+            timeAgo: "agora",
+            timestamp: n.createdAt ? new Date(n.createdAt?.toMillis ? n.createdAt.toMillis() : Date.now()).toISOString() : new Date().toISOString(),
+            isRead: !!n.read,
+            actionType: n.actionType || (n.type === "cla" ? "open_clan_profile" : n.type === "friend_request" ? "open_social_hub" : n.type === "friend_accept" ? "open_profile" : "open_zone"),
+            actionPayload: n.actionPayload || (n.type === "cla" ? { clanId: n.clanId } : n.type === "friend_request" ? { tab: "friends" } : n.type === "friend_accept" ? { playerId: n.senderId } : {})
+          }));
+          setNotifications(mappedNotifs);
+        });
+      }
     }
 
     return () => {
       if (unsubscribeNotifs) unsubscribeNotifs();
     };
-  }, [user.authId, authState]);
+  }, [user.authId, authState, firebaseUid]);
 
   useEffect(() => {
     userRef.current = user;
@@ -396,8 +492,8 @@ export default function App() {
     }
   }, [user]);
 
-    useEffect(() => {
-    if (user?.authId && authState === 'AUTHENTICATED') {
+  useEffect(() => {
+    if (user?.authId && authState === 'AUTHENTICATED' && firebaseUid === user.authId) {
       const unsub = EconomyService.subscribeToProfileCosmetics(user.authId, (cosmetics: any) => {
         if (cosmetics) {
           setUser(prev => ({ ...prev, profileCosmetics: cosmetics }));
@@ -405,7 +501,7 @@ export default function App() {
       });
       return () => unsub();
     }
-  }, [user.authId, authState]);
+  }, [user.authId, authState, firebaseUid]);
 
   const [userCoords, setUserCoords] = useState<[number, number] | null>(null);
   const [playerLocation, setPlayerLocation] = useState<{ latitude: number; longitude: number } | null>(null);
@@ -477,6 +573,9 @@ export default function App() {
   const [activityTrack, setActivityTrack] = useState<ActivityTrackPoint[]>([]);
   const [completedSession, setCompletedSession] = useState<ActivitySession | null>(null);
   const [viewedHistoricalSession, setViewedHistoricalSession] = useState<ActivitySession | null>(null);
+  const [isRouteZoomAnimating, setIsRouteZoomAnimating] = useState<boolean>(false);
+  const [isRouteShareModalOpen, setIsRouteShareModalOpen] = useState<boolean>(false);
+  const [sessionToShare, setSessionToShare] = useState<ActivitySession | null>(null);
 
   // =========================================================================
   // SISTEMA DE ENERGIA 1.0 (TEMPO DE ATIVIDADE DO PATINADOR)
@@ -495,7 +594,7 @@ export default function App() {
       setUserEnergy(energy);
     });
     return () => unsubscribe();
-  }, [user?.authId, user?.id]);
+  }, [user?.authId, user?.id, firebaseUid]);
 
   // Consumo dinâmico sincronizado estritamente ao cronômetro da sessão única (sem segundo timer)
   const currentEffectiveEnergy = useMemo<UserEnergy>(() => {
@@ -700,9 +799,18 @@ export default function App() {
   const [events, setEvents] = useState<any[]>([]);
   useEffect(() => {
     AuthService.getCurrentUser().then(session => {
-      setAuthState(session ? 'AUTHENTICATED' : 'UNAUTHENTICATED');
+      if (session && session.uid) {
+        loadUserProfileForId(session.uid, {
+          email: session.email,
+          name: session.name,
+          username: session.username,
+          avatar: session.avatar
+        });
+      } else if (!auth.currentUser) {
+        setAuthState('UNAUTHENTICATED');
+      }
     }).catch(() => setAuthState('UNAUTHENTICATED'));
-  }, []);
+  }, [loadUserProfileForId]);
   const [isDbReady, setIsDbReady] = useState<boolean>(true);
   const [dbError, setDbError] = useState<any>(null);
   
@@ -917,13 +1025,13 @@ export default function App() {
   });
   
   useEffect(() => {
-    if (user?.authId && authState === 'AUTHENTICATED') {
+    if (user?.authId && authState === 'AUTHENTICATED' && firebaseUid === user.authId) {
        const unsub = EconomyService.subscribeToWallet(user.authId, (w) => {
            if (w) setWallet(w);
        });
        return () => unsub();
     }
-  }, [user?.authId, authState]);
+  }, [user?.authId, authState, firebaseUid]);
 
 
   const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
@@ -933,8 +1041,28 @@ export default function App() {
   const [playerReports, setPlayerReports] = useState<any[]>([]);
 
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [settingsInitialEditProfile, setSettingsInitialEditProfile] = useState(false);
   const [isEquipmentModalOpen, setIsEquipmentModalOpen] = useState(false);
-  const [playerSettings, setPlayerSettings] = useState<any>(DEFAULT_PLAYER_SETTINGS);
+  const [playerSettings, setPlayerSettings] = useState<any>(() => {
+    let email = '';
+    try {
+      const savedAuth = localStorage.getItem('urbanozeiro_auth_token');
+      if (savedAuth) {
+        const parsed = JSON.parse(savedAuth);
+        if (parsed.email) email = parsed.email;
+      }
+    } catch (e) {}
+    if (!email && auth.currentUser?.email) {
+      email = auth.currentUser.email;
+    }
+    return {
+      ...DEFAULT_PLAYER_SETTINGS,
+      account: {
+        ...DEFAULT_PLAYER_SETTINGS.account,
+        email: email || '',
+      }
+    };
+  });
 
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(() => {
     return localStorage.getItem('urbanozeiro_onboardingCompleted') !== 'true';
@@ -1158,25 +1286,15 @@ export default function App() {
             }
           }
 
-          // Atualiza notificação persistente a cada 5 segundos
-          if (newDur % 5 === 0) {
-             const m = Math.floor(newDur / 60);
-             const s = newDur % 60;
-             const ds = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-             const isEnergyZero = (currentEffectiveEnergy?.current ?? 100) <= 0;
-             const body = isEnergyZero
-               ? `Energia: 0%\nTempo: ${ds}\nDistância: ${sessionDistanceRef.current.toFixed(2)} km`
-               : `Tempo: ${ds}\nDistância: ${sessionDistanceRef.current.toFixed(2)} km`;
-             if (Capacitor.isNativePlatform()) ForegroundService.updateForegroundService({
-                id: 111,
-                title: 'THE ROLLING WARS',
-                body,
-                smallIcon: 'ic_stat_name',
-                buttons: [
-                  { id: 1, title: 'PAUSAR' },
-                  { id: 2, title: 'ENCERRAR' }
-                ]
-             }).catch(()=>{});
+          // Atualiza notificação persistente a cada 3 segundos
+          if (newDur % 3 === 0) {
+            const energyVal = currentEffectiveEnergy?.current ?? 100;
+            NotificationService.syncSessionNotification({
+              sessionStatus: 'ACTIVE',
+              durationSeconds: newDur,
+              distanceKm: sessionDistanceRef.current,
+              energyPercent: energyVal,
+            });
           }
           return newDur;
         });
@@ -1813,16 +1931,10 @@ export default function App() {
         try {
           const perm = await ForegroundService.checkPermissions();
           if (perm.display !== 'granted') await ForegroundService.requestPermissions();
-          await ForegroundService.startForegroundService({
-            id: 111,
-            title: 'THE ROLLING WARS',
-            body: `Patinação em andamento\nTempo: 00:00\nDistância: 0.00 km`,
-            smallIcon: 'ic_stat_name',
-            serviceType: 8, // Location
-            buttons: [
-              { id: 1, title: 'PAUSAR' },
-              { id: 2, title: 'ENCERRAR' }
-            ]
+          await NotificationService.startSessionNotification({
+            durationSeconds: 0,
+            distanceKm: 0,
+            energyPercent: currentEffectiveEnergy?.current ?? 100,
           });
         } catch(e) {}
       })();
@@ -1918,21 +2030,12 @@ export default function App() {
     isSessionPausedRef.current = true;
     showToast('⏸️ Sessão de patinação PAUSADA. Cronômetro e rastro suspensos.');
     
-    try {
-      const m = Math.floor(sessionDuration / 60);
-      const s = sessionDuration % 60;
-      const timeStr = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-      if (Capacitor.isNativePlatform()) ForegroundService.updateForegroundService({
-         id: 111,
-         title: 'THE ROLLING WARS',
-         body: `Status: Pausado\nTempo: ${timeStr}\nDistância: ${sessionDistanceRef.current.toFixed(2)} km`,
-         smallIcon: 'ic_stat_name',
-         buttons: [
-           { id: 3, title: 'CONTINUAR' },
-           { id: 2, title: 'ENCERRAR' }
-         ]
-      }).catch(()=>{});
-    } catch(e) {}
+    NotificationService.syncSessionNotification({
+      sessionStatus: 'PAUSED',
+      durationSeconds: sessionDuration,
+      distanceKm: sessionDistanceRef.current,
+      energyPercent: currentEffectiveEnergy?.current ?? 100,
+    });
   };
 
   // Resume Skating Activity Session
@@ -1944,25 +2047,12 @@ export default function App() {
     isSessionPausedRef.current = false;
     showToast('▶️ Sessão de patinação RETOMADA!');
     
-    try {
-      const m = Math.floor(sessionDuration / 60);
-      const s = sessionDuration % 60;
-      const timeStr = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-      const isEnergyZero = (currentEffectiveEnergy?.current ?? 100) <= 0;
-      const body = isEnergyZero
-        ? `Energia: 0%\nTempo: ${timeStr}\nDistância: ${sessionDistanceRef.current.toFixed(2)} km`
-        : `Tempo: ${timeStr}\nDistância: ${sessionDistanceRef.current.toFixed(2)} km`;
-      if (Capacitor.isNativePlatform()) ForegroundService.updateForegroundService({
-         id: 111,
-         title: 'THE ROLLING WARS',
-         body,
-         smallIcon: 'ic_stat_name',
-         buttons: [
-           { id: 1, title: 'PAUSAR' },
-           { id: 2, title: 'ENCERRAR' }
-         ]
-      }).catch(()=>{});
-    } catch(e) {}
+    NotificationService.syncSessionNotification({
+      sessionStatus: 'ACTIVE',
+      durationSeconds: sessionDuration,
+      distanceKm: sessionDistanceRef.current,
+      energyPercent: currentEffectiveEnergy?.current ?? 100,
+    });
   };
 
   // End Skating Activity Session
@@ -1975,9 +2065,7 @@ export default function App() {
     isSessionPausedRef.current = false;
     setPendingZonePrompt(null);
     
-    try {
-      if (Capacitor.isNativePlatform()) ForegroundService.stopForegroundService().catch(()=>{});
-    } catch(e) {}
+    NotificationService.clearSessionNotification();
     promptedZonesRef.current.clear();
 
     // Finalize all active zone presences with exitedAt
@@ -2053,10 +2141,13 @@ export default function App() {
     setSessionHistory((prev) => [finishedSession, ...prev]);
 
     const newActivity = FeedService.createSkateSessionActivity(finishedSession, user);
-    setActivities(prev => [newActivity, ...prev]);
-    
-    // Save locally and queue for sync to avoid losing activities offline
-    DatabaseService.queueSessionForSync(finishedSession, newActivity as any).catch(e => console.warn('Sync queue error', e));
+    if (newActivity) {
+      setActivities(prev => [newActivity, ...prev]);
+      DatabaseService.queueSessionForSync(finishedSession, newActivity as any).catch(e => console.warn('Sync queue error', e));
+    } else {
+      // Salva sessão localmente sem poluir o feed público
+      DatabaseService.saveSession(finishedSession).catch(e => console.warn('Save session error', e));
+    }
     setIsSummaryModalOpen(true);
     setSessionCurrentSpeedKmH(0);
 
@@ -2125,6 +2216,32 @@ export default function App() {
     showToast(`🗺️ Exibindo rastro da ${session.title || `Patinação #${session.sessionNumber || 1}`}`);
   };
 
+  // Preview Social Route com Enquadramento e Animação de Zoom
+  const handlePreviewSocialRoute = (targetSession: ActivitySession) => {
+    setIsRedoMode(false);
+    setRedoReferenceSession(null);
+    setSelectedRoute(null);
+    setSelectedChallenge(null);
+    setSelectedZone(null);
+
+    setViewedHistoricalSession(targetSession);
+    setActivityTrack(targetSession.track || []);
+
+    setActiveTab('mapa');
+    setIsRouteZoomAnimating(true);
+    showToast(`🗺️ Enquadrando trajeto completo: ${targetSession.title || 'Patinador'}...`);
+
+    // Após a animação de zoom e efeitos visuais (~1.4s), revela as opções de Refazer Rota e Compartilhar
+    setTimeout(() => {
+      setIsRouteZoomAnimating(false);
+    }, 1400);
+  };
+
+  const handleOpenShareRoute = (session: ActivitySession) => {
+    setSessionToShare(session);
+    setIsRouteShareModalOpen(true);
+  };
+
   // Open Full Skating Session History Modal
   const handleOpenSessionHistory = (session?: ActivitySession) => {
     setSelectedHistoryDetailSession(session || null);
@@ -2165,16 +2282,10 @@ export default function App() {
         try {
           const perm = await ForegroundService.checkPermissions();
           if (perm.display !== 'granted') await ForegroundService.requestPermissions();
-          await ForegroundService.startForegroundService({
-            id: 111,
-            title: 'THE ROLLING WARS',
-            body: `Patinação em andamento\nTempo: 00:00\nDistância: 0.00 km`,
-            smallIcon: 'ic_stat_name',
-            serviceType: 8, // Location
-            buttons: [
-              { id: 1, title: 'PAUSAR' },
-              { id: 2, title: 'ENCERRAR' }
-            ]
+          await NotificationService.startSessionNotification({
+            durationSeconds: 0,
+            distanceKm: 0,
+            energyPercent: currentEffectiveEnergy?.current ?? 100,
           });
         } catch(e) {}
       })();
@@ -2956,18 +3067,18 @@ export default function App() {
           setAuthState('LOADING');
           try {
             const session = await AuthService.getCurrentUser();
-            if (session) {
-              setUser(prev => ({
-                ...prev,
-                id: session.uid,
-            authId: session.uid,
-                nickname: session.username || prev.nickname
-              }));
-              setAuthState('AUTHENTICATED');
+            if (session && session.uid) {
+              await loadUserProfileForId(session.uid, {
+                email: session.email,
+                name: session.name,
+                username: session.username,
+                avatar: session.avatar
+              });
             } else {
               setAuthState('UNAUTHENTICATED');
             }
           } catch (e: any) {
+            console.error('Erro após login:', e);
             setAuthState('ERROR');
           }
         }} 
@@ -3160,6 +3271,8 @@ export default function App() {
               isRedoMode={isRedoMode}
               onStartRedoRoute={handleStartRedoRoute}
               onExitRedoMode={handleCloseViewedTrack}
+              isRouteZoomAnimating={isRouteZoomAnimating}
+              onShareRoute={handleOpenShareRoute}
               onOpenNearbyZones={() => setIsNearbyZonesDrawerOpen(true)}
               onOpenRotas={() => setActiveTab('rotas')}
               onOpenDesafios={() => setActiveTab('desafios')}
@@ -3262,6 +3375,7 @@ export default function App() {
               onRegisterEvent={(ev) => handleRegisterEvent(ev.id)}
               onOpenCreateChallenge={() => setActiveTab('ranking')}
               onStartLiveChallenge={handleStartLiveChallenge}
+              onClose={() => setActiveTab('mapa')}
               onSelectZoneOnMap={(zoneId) => {
                 const found = zones.find((z) => z.id === zoneId);
                 if (found) {
@@ -3282,7 +3396,7 @@ export default function App() {
           {/* Tab 5: PERFIL */}
           {activeTab === 'perfil' && (
             <PerfilView
-              onLogout={async () => { await AuthService.logout(); setAuthState("UNAUTHENTICATED"); }}
+              onLogout={handleLogout}
               user={user}
               controlledZones={userControlledZones}
               sessionHistory={sessionHistory}
@@ -3297,7 +3411,14 @@ export default function App() {
               wallet={wallet}
               onOpenWallet={() => setIsWalletModalOpen(true)}
               onOpenSecurity={() => setIsSecurityModalOpen(true)}
-              onOpenSettings={() => setIsSettingsModalOpen(true)}
+              onOpenSettings={() => {
+                setSettingsInitialEditProfile(false);
+                setIsSettingsModalOpen(true);
+              }}
+              onOpenEditProfile={() => {
+                setSettingsInitialEditProfile(true);
+                setIsSettingsModalOpen(true);
+              }}
               recentActivities={activities}
               onOpenAchievementsWithTab={(tab) => {
                 setActiveHonorsTab(tab);
@@ -3661,21 +3782,105 @@ export default function App() {
           onClose={() => setActiveTab('mapa')}
           currentUser={user}
           onRedoRoute={(activityId, metadata) => { 
-             if (metadata?.trackPreview && metadata.trackPreview.length > 0) {
-                // Future: Prepare a route from trackPreview and start
-                showToast("Rota carregada no mapa para iniciar futura sessão.");
-                
-                // Simulation of finding the session to redo
-                const refSession = sessionHistory.find(s => s.id === metadata.relatedId || s.id === activityId);
-                if (refSession) {
-                   setRedoReferenceSession(refSession);
-                   setIsRedoMode(true);
-                   setActiveTab('mapa');
-                }
+             const rawTrack = metadata?.trackPreview || (metadata as any)?.track || [];
+             let trackPoints: ActivityTrackPoint[] = [];
+
+             if (Array.isArray(rawTrack) && rawTrack.length > 0) {
+               trackPoints = rawTrack.map((p: any, idx: number) => {
+                 let lat = 0;
+                 let lng = 0;
+                 if (Array.isArray(p) && p.length >= 2) {
+                   lat = Number(p[0]);
+                   lng = Number(p[1]);
+                 } else if (p && typeof p === 'object') {
+                   lat = Number(p.latitude ?? p.lat ?? 0);
+                   lng = Number(p.longitude ?? p.lng ?? 0);
+                 }
+                 return {
+                   latitude: lat,
+                   longitude: lng,
+                   timestamp: typeof p?.timestamp === 'number' ? p.timestamp : Date.now() + idx * 1000,
+                   speed: Number(p?.speed) || 15,
+                   altitude: Number(p?.altitude) || 0,
+                 };
+               }).filter((p: ActivityTrackPoint) => !isNaN(p.latitude) && !isNaN(p.longitude) && (p.latitude !== 0 || p.longitude !== 0));
              }
+
+             // Busca se a sessão já existe no histórico local
+             const refSession = sessionHistory.find(s => s.id === metadata?.relatedId || s.id === activityId);
+             
+             if (refSession && refSession.track && refSession.track.length > 0) {
+               handlePreviewSocialRoute(refSession);
+               return;
+             }
+
+             // Se não existir ou não tiver coordenadas salvas, gera percurso em torno da localização atual
+             if (trackPoints.length < 2) {
+               const baseLat = playerLocation?.latitude || (userCoords ? userCoords[0] : -23.5505);
+               const baseLng = playerLocation?.longitude || (userCoords ? userCoords[1] : -46.6333);
+               const count = 12;
+               const radius = 0.0035;
+               trackPoints = Array.from({ length: count }, (_, idx) => {
+                 const angle = (idx / count) * 2 * Math.PI;
+                 return {
+                   latitude: baseLat + Math.sin(angle) * radius,
+                   longitude: baseLng + Math.cos(angle) * radius,
+                   timestamp: Date.now() + idx * 1000,
+                   speed: 15,
+                   altitude: 0,
+                 };
+               });
+             }
+
+             const dist = Number(metadata?.distanceKm) || 1.2;
+             const dur = Number(metadata?.durationSeconds) || 600;
+             const maxSpd = Number(metadata?.maxSpeedKmH) || 22;
+             const avgSpd = Number(metadata?.avgSpeedKmH) || 15;
+
+             const targetSession: ActivitySession = refSession || {
+               id: metadata?.relatedId || activityId || `session_redo_${Date.now()}`,
+               playerId: user.id || 'player_me',
+               title: metadata?.title || `Rota de ${metadata?.playerNickname || 'Patinador'}`,
+               sessionNumber: (sessionHistory.length || 0) + 1,
+               status: 'COMPLETED',
+               distance: dist,
+               duration: dur,
+               averageSpeed: avgSpd,
+               maxSpeed: maxSpd,
+               distanceKm: dist,
+               durationSeconds: dur,
+               maxSpeedKmH: maxSpd,
+               avgSpeedKmH: avgSpd,
+               track: trackPoints,
+               gpsPoints: trackPoints,
+               zonesVisited: [],
+               zonesConquered: [],
+               challengesParticipated: [],
+               xpEarned: 0,
+               startTime: Date.now() - dur * 1000,
+               endTime: Date.now(),
+               startedAt: Date.now() - dur * 1000,
+               endedAt: Date.now(),
+               completed: true,
+               isActive: false,
+             };
+
+             handlePreviewSocialRoute(targetSession);
           }}
         />
         )}
+
+        {/* Modal: Compartilhar Trajeto (No Feed ou Para um Amigo) */}
+        <RouteShareModal
+          isOpen={isRouteShareModalOpen}
+          session={sessionToShare}
+          currentUser={user}
+          onClose={() => {
+            setIsRouteShareModalOpen(false);
+            setSessionToShare(null);
+          }}
+          onShareSuccess={(msg) => showToast(msg)}
+        />
 
         {/* Modal: Denunciar Jogador (Moderação e Segurança) */}
         <ReportPlayerModal
@@ -3708,24 +3913,49 @@ export default function App() {
         {/* Modal: Central de Configurações do Jogador */}
         <SettingsModal
           isOpen={isSettingsModalOpen}
-          onClose={() => setIsSettingsModalOpen(false)}
-          onLogout={async () => { await AuthService.logout(); setAuthState("UNAUTHENTICATED"); setIsSettingsModalOpen(false); }}
+          initialEditingProfile={settingsInitialEditProfile}
+          onClose={() => {
+            setIsSettingsModalOpen(false);
+            setSettingsInitialEditProfile(false);
+          }}
+          onLogout={handleLogout}
           user={user}
           settings={playerSettings}
           onUpdateSettings={handleUpdatePlayerSettings}
           onUpdateUser={async (updated) => {
-            setUser(prev => ({ ...prev, ...updated }));
-            if (updated.nickname && user.id) {
+            setUser(prev => {
+              const next = { ...prev, ...updated };
+              try {
+                localStorage.setItem('urbanozeiro_user', JSON.stringify(next));
+                localStorage.setItem(`urbanozeiro_user_${next.id}`, JSON.stringify(next));
+              } catch (e) {
+                console.warn('Could not cache user profile in localStorage', e);
+              }
+              return next;
+            });
+            if (user.id) {
                try {
-                 await setDoc(doc(db, 'users', user.id), { username: updated.nickname }, { merge: true });
+                 const docData: any = {};
+                 if (updated.nickname) {
+                   docData.username = updated.nickname;
+                   docData.username_lowercase = updated.nickname.toLowerCase();
+                 }
+                 if (updated.name) docData.name = updated.name;
+                 if (updated.bio !== undefined) docData.bio = updated.bio;
+                 if (updated.avatar) docData.avatar = updated.avatar;
+
+                 await setDoc(doc(db, 'users', user.id), docData, { merge: true });
                  const savedSession = localStorage.getItem('urbanozeiro_auth_token');
                  if (savedSession) {
                     const session = JSON.parse(savedSession);
-                    session.username = updated.nickname;
+                    if (updated.nickname) session.username = updated.nickname;
+                    if (updated.name) session.name = updated.name;
+                    if (updated.avatar) session.avatar = updated.avatar;
                     localStorage.setItem('urbanozeiro_auth_token', JSON.stringify(session));
                  }
                } catch (e) { console.error('Failed to update firestore user', e); }
             }
+            showToast('✅ Perfil atualizado com sucesso!');
           }}
           blockedPlayersCount={(socialRelationships || []).filter((r) => r.type === 'BLOCK' && r.fromPlayerId === user.id).length}
           onOpenReportModal={() => {

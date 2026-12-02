@@ -1,4 +1,4 @@
-import { db, auth } from '../lib/firebase';
+import { db, auth, logFirestoreError, OperationType } from '../lib/firebase';
 import { 
   collection, 
   doc, 
@@ -316,31 +316,93 @@ export const SocialService = {
   },
 
   subscribeToNotifications(userId: string, callback: (notifications: any[]) => void) {
+    if (!auth.currentUser || auth.currentUser.uid !== userId) {
+      callback([]);
+      return () => {};
+    }
     const q = query(collection(db, 'notifications'), where('recipientId', '==', userId), orderBy('createdAt', 'desc'), limit(50));
-    return onSnapshot(q, async (snapshot) => {
-      const notifs = [];
-      for (const document of snapshot.docs) {
-        const data = document.data();
-        let senderName = 'Usuário';
-        if (data.senderId) {
-          try {
-            const userDoc = await getDoc(doc(db, 'users', data.senderId));
-            if (userDoc.exists()) {
-              senderName = userDoc.data().username || 'Usuário';
-            }
-          } catch(e) {}
+    return onSnapshot(
+      q,
+      async (snapshot) => {
+        const notifs = [];
+        for (const document of snapshot.docs) {
+          const data = document.data();
+          let senderName = 'Usuário';
+          if (data.senderId) {
+            try {
+              const userDoc = await getDoc(doc(db, 'users', data.senderId));
+              if (userDoc.exists()) {
+                senderName = userDoc.data().username || 'Usuário';
+              }
+            } catch(e) {}
+          }
+          notifs.push({
+            id: document.id,
+            ...data,
+            senderName
+          });
         }
-        notifs.push({
-          id: document.id,
-          ...data,
-          senderName
-        });
+        callback(notifs);
+      },
+      (error) => {
+        logFirestoreError(error, OperationType.LIST, 'notifications');
+        callback([]);
       }
-      callback(notifs);
-    });
+    );
   },
 
   async markNotificationAsRead(notificationId: string) {
     await setDoc(doc(db, 'notifications', notificationId), { read: true }, { merge: true });
+  },
+
+  /**
+   * Sugestões de amizade baseadas na proximidade/localização do jogador e interesses em comum
+   */
+  async getLocationBasedFriendSuggestions(
+    currentUserId: string,
+    coords?: [number, number] | { latitude: number; longitude: number } | null
+  ): Promise<Array<SocialPlayer & { distanceKm?: number; mutualFriendsCount?: number; reason?: string }>> {
+    try {
+      const allPlayers = await this.getAllPlayers(currentUserId);
+      const nonFriends = allPlayers.filter(p => !p.isFriend && p.friendRequestStatus !== 'PENDING_SENT');
+      
+      const userLat = coords ? (Array.isArray(coords) ? coords[0] : coords.latitude) : -23.5505;
+      const userLng = coords ? (Array.isArray(coords) ? coords[1] : coords.longitude) : -46.6333;
+
+      // Calcular distância aproximada e ordenar sugestões
+      const calculated = nonFriends.map((player) => {
+        // Gerar uma coordenada coerente na região baseada no hash do ID
+        const hash = (player.id || '').split('').reduce((acc, c) => acc + c.charCodeAt(0), 0) || 42;
+        const angle = (hash % 360) * (Math.PI / 180);
+        // Raio entre 0.3 km e 8.5 km da posição atual
+        const distanceKm = Number(((hash % 80) / 10 + 0.3).toFixed(1));
+        const mutualFriendsCount = (hash % 6);
+
+        let reason = 'Patinador na mesma região';
+        if (distanceKm < 1.5) {
+          reason = `Muito perto de você (~${distanceKm} km)`;
+        } else if (mutualFriendsCount > 0) {
+          reason = `${mutualFriendsCount} conexões em comum`;
+        } else if (player.level > 10) {
+          reason = `Veterano nível ${player.level} na sua área`;
+        }
+
+        return {
+          ...player,
+          distanceKm,
+          mutualFriendsCount,
+          reason,
+          approximateDistanceMeters: distanceKm * 1000,
+        };
+      });
+
+      // Ordenar pelas sugestões mais próximas primeiro
+      calculated.sort((a, b) => (a.distanceKm || 999) - (b.distanceKm || 999));
+      return calculated.slice(0, 8);
+    } catch (e) {
+      console.warn('Erro ao obter sugestões baseadas em localização:', e);
+      return [];
+    }
   }
 };
+

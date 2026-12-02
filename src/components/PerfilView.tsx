@@ -1,7 +1,7 @@
 import { SeasonService } from '../services/seasonService';
 import React from 'react';
 import { Activity as ActivityItem, ActivitySession, Clan, PersonalAchievement, PlayerProgression, UserProfile, VirtualWallet, Zone } from '../types';
-import { Shield, Flame, Disc, History, MapPin, Zap, Clock, Gauge, ArrowRight, Activity, Calendar, Trophy, Award, Sparkles, Users, Plus, LogIn, Crown, Package, Layers, Coins, Eye, Radio, Gift, Settings } from 'lucide-react';
+import { Shield, Flame, Disc, History, MapPin, Zap, Clock, Gauge, ArrowRight, Activity, Calendar, Trophy, Award, Sparkles, Users, Plus, LogIn, Crown, Package, Layers, Coins, Eye, Radio, Gift, Settings, Camera, Edit3 } from 'lucide-react';
 import { getEquippedFrameStyle, getNextLevelDefinition, getRarityColor } from '../data/progressionData';
 import { getActivityIcon, getActivityStyle, formatActivityTimeAgo } from '../data/activityData';
 import { RewardsHubSection } from './RewardsHubSection';
@@ -23,6 +23,7 @@ interface PerfilViewProps {
   onOpenWallet?: () => void;
   onOpenSecurity?: () => void;
   onOpenSettings?: () => void;
+  onOpenEditProfile?: () => void;
   onLogout?: () => void;
   recentActivities?: ActivityItem[];
   onOpenActivityFeed?: () => void;
@@ -58,6 +59,7 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
   onOpenWallet,
   onOpenSecurity,
   onOpenSettings,
+  onOpenEditProfile,
   onLogout,
   recentActivities = [],
   onOpenActivityFeed,
@@ -117,25 +119,44 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
         <div className="absolute -top-12 -right-12 w-36 h-36 bg-yellow-500/15 rounded-full blur-2xl pointer-events-none" />
 
         <div className="flex items-start gap-3.5">
-          <div className="relative shrink-0">
+          <div
+            onClick={() => (onOpenEditProfile ? onOpenEditProfile() : onOpenSettings?.())}
+            className="relative shrink-0 cursor-pointer group"
+            title="Clique para editar seu perfil ou alterar sua foto"
+          >
             <img
               src={user.avatar}
               alt={user.nickname}
               className={`w-16 h-16 rounded-2xl object-cover ${frameStyle.borderClass} ${frameStyle.glowClass}`}
             />
-            <div className="absolute -bottom-2 -right-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-yellow-400 text-black font-mono-stat">
+            <div className="absolute inset-0 bg-black/60 rounded-2xl opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-opacity text-yellow-400 text-[9px] font-bold font-mono-stat">
+              <Camera className="w-5 h-5 mb-0.5" />
+              <span>Foto</span>
+            </div>
+            <div className="absolute -bottom-2 -right-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-yellow-400 text-black font-mono-stat shadow-sm">
               LVL.{user.level}
             </div>
           </div>
 
           <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-1">
               <h2 className="text-lg sm:text-xl font-bold text-white font-display uppercase tracking-tight truncate">
                 {user.nickname}
               </h2>
-              <span className="text-xs font-bold text-slate-400 font-mono-stat shrink-0 ml-1">
-                {user.tag}
-              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="text-xs font-bold text-slate-400 font-mono-stat">
+                  {user.tag}
+                </span>
+                <button
+                  type="button"
+                  id="btn-edit-profile-card"
+                  onClick={() => (onOpenEditProfile ? onOpenEditProfile() : onOpenSettings?.())}
+                  className="p-1.5 rounded-lg bg-white/5 hover:bg-yellow-400/20 text-slate-400 hover:text-yellow-400 border border-white/10 hover:border-yellow-400/30 transition-all cursor-pointer"
+                  title="Editar Informações do Perfil & Foto"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* Active Title Banner */}
@@ -159,6 +180,32 @@ export const PerfilView: React.FC<PerfilViewProps> = ({
             </p>
           </div>
         </div>
+
+        {/* Skater Bio Quote */}
+        {user.bio ? (
+          <div
+            onClick={() => (onOpenEditProfile ? onOpenEditProfile() : onOpenSettings?.())}
+            className="mt-3 p-2.5 rounded-2xl bg-black/40 border border-white/10 text-xs text-slate-300 italic font-medium leading-relaxed hover:border-yellow-400/40 transition-colors cursor-pointer group"
+            title="Clique para editar sua bio"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <span className="line-clamp-3">"{user.bio}"</span>
+              <Edit3 className="w-3 h-3 text-slate-500 group-hover:text-yellow-400 shrink-0 mt-0.5" />
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => (onOpenEditProfile ? onOpenEditProfile() : onOpenSettings?.())}
+            className="mt-3 w-full py-1.5 px-2.5 rounded-2xl bg-white/5 hover:bg-yellow-400/10 border border-dashed border-white/15 hover:border-yellow-400/40 text-[11px] text-slate-400 hover:text-yellow-300 font-mono-stat flex items-center justify-between transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              <Edit3 className="w-3 h-3 text-yellow-400" />
+              <span>Adicione uma bio ao seu perfil...</span>
+            </span>
+            <span className="text-[10px] text-yellow-400 font-bold uppercase">+ Adicionar Bio</span>
+          </button>
+        )}
 
         {/* Level XP Bar */}
         <div className="mt-4 pt-3 border-t border-white/10">

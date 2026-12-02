@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { auth } from '../lib/firebase';
 import {
   X,
   Settings,
@@ -27,6 +28,10 @@ import {
   LogOut,
   Flame,
   Radio,
+  Camera,
+  Upload,
+  RotateCcw,
+  Edit3,
 } from 'lucide-react';
 import {
   AppThemeSetting,
@@ -50,7 +55,17 @@ interface SettingsModalProps {
   onOpenHelpSupport?: () => void;
   onUpdateUser?: (updatedUser: Partial<UserProfile>) => void;
   onOpenBetaDiagnostics?: () => void;
+  initialEditingProfile?: boolean;
 }
+
+const PRESET_AVATARS = [
+  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=300&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=300&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?w=300&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=300&auto=format&fit=crop&q=80',
+];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
@@ -65,21 +80,144 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenHelpSupport,
   onUpdateUser,
   onOpenBetaDiagnostics,
+  initialEditingProfile = false,
 }) => {
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>('CONTA');
   const [saveToast, setSaveToast] = useState<string | null>(null);
 
+  // Obtém o e-mail real cadastrado na conta (via Firebase Auth, perfil do usuário, sessão local ou configurações)
+  const registeredEmail = (() => {
+    if (user.email && user.email !== 'lucas.rocha@therollingwars.com') return user.email;
+    if (auth.currentUser?.email) return auth.currentUser.email;
+    try {
+      const savedAuth = localStorage.getItem('urbanozeiro_auth_token');
+      if (savedAuth) {
+        const parsed = JSON.parse(savedAuth);
+        if (parsed.email) return parsed.email;
+      }
+    } catch (e) {}
+    if (settings.account.email && settings.account.email !== 'lucas.rocha@therollingwars.com') {
+      return settings.account.email;
+    }
+    return 'Não informado';
+  })();
+
   // States for profile editing
-  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [isEditingProfile, setIsEditingProfile] = useState(initialEditingProfile);
   const [editName, setEditName] = useState(user.name);
   const [editNickname, setEditNickname] = useState(user.nickname);
+  const [editBio, setEditBio] = useState(user.bio || '');
+  const [editAvatar, setEditAvatar] = useState(user.avatar);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [editPhone, setEditPhone] = useState(settings.account.phone);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(false);
+
+  const startEditingProfile = () => {
+    setEditName(user.name);
+    setEditNickname(user.nickname);
+    setEditBio(user.bio || '');
+    setEditAvatar(user.avatar);
+    setAvatarPreview(null);
+    setEditPhone(settings.account.phone);
+    setIsEditingProfile(true);
+  };
+
+  useEffect(() => {
+    // Sincroniza os estados de edição estritamente quando o modal se abre,
+    // evitando que atualizações periódicas de telemetria/GPS do objeto 'user' apaguem o que está sendo digitado!
+    if (isOpen && !wasOpenRef.current) {
+      setEditName(user.name);
+      setEditNickname(user.nickname);
+      setEditBio(user.bio || '');
+      setEditAvatar(user.avatar);
+      setAvatarPreview(null);
+      setEditPhone(settings.account.phone);
+
+      if (initialEditingProfile) {
+        setIsEditingProfile(true);
+        setActiveCategory('CONTA');
+      } else {
+        setIsEditingProfile(false);
+      }
+    } else if (!isOpen && wasOpenRef.current) {
+      setIsEditingProfile(false);
+      setAvatarPreview(null);
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen, initialEditingProfile]);
 
   if (!isOpen) return null;
 
   const triggerFeedback = (msg: string) => {
     setSaveToast(msg);
-    setTimeout(() => setSaveToast(null), 2500);
+    setTimeout(() => setSaveToast(null), 2800);
+  };
+
+  const processImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      triggerFeedback('⚠️ Por favor selecione um arquivo de imagem válido (JPG, PNG, WebP).');
+      return;
+    }
+
+    if (file.size > 15 * 1024 * 1024) {
+      triggerFeedback('⚠️ A imagem é muito pesada (máximo 15MB).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const result = event.target?.result as string;
+      if (!result) return;
+
+      const img = new Image();
+      img.onload = () => {
+        // Redimensiona para max 512x512 para performance e leveza
+        const canvas = document.createElement('canvas');
+        const MAX_DIM = 512;
+        let w = img.width;
+        let h = img.height;
+
+        if (w > h) {
+          if (w > MAX_DIM) {
+            h = Math.round((h * MAX_DIM) / w);
+            w = MAX_DIM;
+          }
+        } else {
+          if (h > MAX_DIM) {
+            w = Math.round((w * MAX_DIM) / h);
+            h = MAX_DIM;
+          }
+        }
+
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          const compressed = canvas.toDataURL('image/jpeg', 0.88);
+          setEditAvatar(compressed);
+          setAvatarPreview(compressed);
+          triggerFeedback('📸 Foto do aparelho carregada com sucesso!');
+        } else {
+          setEditAvatar(result);
+          setAvatarPreview(result);
+          triggerFeedback('📸 Foto carregada com sucesso!');
+        }
+      };
+      img.src = result;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processImageFile(file);
+    }
+    if (e.target) {
+      e.target.value = '';
+    }
   };
 
   // Helper de atualização imutável
@@ -199,73 +337,252 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
              ========================================== */}
           {activeCategory === 'CONTA' && (
             <div className="space-y-4 animate-in fade-in">
+              {/* Input Invisível para Upload de Foto do Aparelho */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleFileInputChange}
+              />
+
               {/* Card de Identidade do Skater */}
               <div className="p-4 rounded-2xl bg-gradient-to-br from-[#121c2a] to-[#0c1420] border border-white/10 shadow-lg relative overflow-hidden">
-                <div className="flex items-center gap-3">
-                  <img
-                    src={user.avatar}
-                    alt={user.nickname}
-                    className="w-14 h-14 rounded-2xl object-cover border-2 border-yellow-400 shadow-md"
-                  />
+                <div className="flex items-center gap-3.5">
+                  <div
+                    className="relative group cursor-pointer shrink-0"
+                    onClick={() => {
+                      if (!isEditingProfile) {
+                        startEditingProfile();
+                      } else {
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    title="Clique para alterar a foto de perfil"
+                  >
+                    <img
+                      src={isEditingProfile ? editAvatar : user.avatar}
+                      alt={user.nickname}
+                      className="w-16 h-16 rounded-2xl object-cover border-2 border-yellow-400 shadow-md"
+                    />
+                    <div className="absolute inset-0 bg-black/60 rounded-2xl opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-opacity text-yellow-400 text-[9px] font-bold font-mono-stat">
+                      <Camera className="w-5 h-5 mb-0.5" />
+                      <span>{isEditingProfile ? 'Trocar' : 'Editar'}</span>
+                    </div>
+                  </div>
+
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-black text-white truncate font-display">
-                        {user.nickname}
+                      <h3 className="text-sm sm:text-base font-black text-white truncate font-display">
+                        {isEditingProfile ? (editNickname || user.nickname) : user.nickname}
                       </h3>
                       <span className="px-1.5 py-0.2 rounded bg-yellow-400 text-black text-[9px] font-black font-mono-stat">
                         L{user.level}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-400 font-mono-stat">{user.name}</p>
+                    <p className="text-xs text-slate-400 font-mono-stat truncate">
+                      {isEditingProfile ? (editName || user.name) : user.name}
+                    </p>
                     <p className="text-[10px] text-yellow-400 font-mono-stat mt-0.5">
                       Clã: {user.crew || 'Sem Clã'} • {user.tag || '#042'}
                     </p>
                   </div>
                 </div>
+
+                {/* Exibição da Bio no Card */}
+                {(isEditingProfile ? editBio : user.bio) && (
+                  <div className="mt-3 pt-2.5 border-t border-white/10 text-xs text-slate-300 italic font-medium leading-relaxed">
+                    "{isEditingProfile ? editBio : user.bio}"
+                  </div>
+                )}
               </div>
 
-              {/* Informações Básicas da Conta */}
-              <div className="p-4 rounded-2xl bg-[#0a0a0a] border border-white/10 space-y-3">
-                <h4 className="text-xs font-black uppercase text-slate-300 tracking-wider font-mono-stat flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5 text-yellow-400" />
-                  DADOS DO CADASTRO
-                </h4>
+              {/* Informações Básicas da Conta / Edição de Perfil */}
+              <div className="p-4 rounded-2xl bg-[#0a0a0a] border border-white/10 space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-black uppercase text-slate-300 tracking-wider font-mono-stat flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-yellow-400" />
+                    {isEditingProfile ? 'EDITAR INFORMAÇÕES DO PERFIL' : 'DADOS DO CADASTRO'}
+                  </h4>
+                  {isEditingProfile && (
+                    <span className="text-[10px] font-mono-stat text-yellow-400 font-bold">
+                      MODO EDIÇÃO
+                    </span>
+                  )}
+                </div>
 
                 {isEditingProfile ? (
-                  <div className="space-y-3 text-xs font-mono-stat">
-                    <div>
-                      <label className="text-slate-400 mb-1 block">Nome Completo</label>
-                      <input 
-                        type="text" 
-                        value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
-                        className="w-full bg-black border border-white/10 rounded-xl p-2.5 text-white focus:border-yellow-400 outline-none"
-                      />
+                  <div className="space-y-4 text-xs font-mono-stat">
+                    {/* Seção 1: Alterar Foto de Perfil & Upload do Aparelho */}
+                    <div className="p-3.5 rounded-xl bg-black/60 border border-white/10 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <label className="text-slate-200 font-bold uppercase text-[11px] flex items-center gap-1.5">
+                          <Camera className="w-3.5 h-3.5 text-yellow-400" />
+                          Foto do Perfil
+                        </label>
+                        {editAvatar !== user.avatar && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditAvatar(user.avatar);
+                              setAvatarPreview(null);
+                              triggerFeedback('Foto original restaurada.');
+                            }}
+                            className="text-[10px] text-slate-400 hover:text-white flex items-center gap-1 font-mono-stat cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Restaurar original
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3.5">
+                        <div className="relative shrink-0">
+                          <img
+                            src={editAvatar}
+                            alt="Prévia do Avatar"
+                            className="w-16 h-16 rounded-2xl object-cover border-2 border-yellow-400 shadow-[0_0_15px_rgba(252,232,3,0.3)] bg-neutral-900"
+                          />
+                          {avatarPreview && (
+                            <span className="absolute -top-1.5 -right-1.5 px-1 py-0.2 bg-emerald-500 text-black text-[8px] font-black rounded-full uppercase">
+                              Novo
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-yellow-400 to-amber-400 hover:from-yellow-300 hover:to-amber-300 text-black font-black uppercase text-[11px] tracking-wider flex items-center justify-center gap-2 shadow-md transition-transform active:scale-95 cursor-pointer"
+                          >
+                            <Upload className="w-4 h-4 stroke-[2.5]" />
+                            <span>Escolher do Próprio Aparelho</span>
+                          </button>
+                          <p className="text-[10px] text-slate-400 leading-tight">
+                            Selecione uma foto da sua galeria ou tire uma nova (JPG, PNG, WebP).
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Avatares Rápidos Alternativos */}
+                      <div className="pt-2 border-t border-white/5">
+                        <span className="text-[10px] text-slate-400 block mb-1.5 uppercase font-mono-stat">
+                          Ou escolha um avatar temático:
+                        </span>
+                        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+                          {PRESET_AVATARS.map((presetUrl, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => {
+                                setEditAvatar(presetUrl);
+                                setAvatarPreview(null);
+                                triggerFeedback('Avatar selecionado!');
+                              }}
+                              className={`relative shrink-0 rounded-xl overflow-hidden p-0.5 transition-all cursor-pointer ${
+                                editAvatar === presetUrl
+                                  ? 'border-2 border-yellow-400 scale-105 shadow-[0_0_10px_rgba(252,232,3,0.5)]'
+                                  : 'border border-white/10 hover:border-white/40 opacity-70 hover:opacity-100'
+                              }`}
+                            >
+                              <img
+                                src={presetUrl}
+                                alt={`Preset ${idx + 1}`}
+                                className="w-10 h-10 rounded-lg object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <label className="text-slate-400 mb-1 block">Nome de Usuário</label>
-                      <input 
-                        type="text" 
-                        value={editNickname}
-                        onChange={(e) => setEditNickname(e.target.value)}
-                        className="w-full bg-black border border-white/10 rounded-xl p-2.5 text-white focus:border-yellow-400 outline-none"
-                      />
+
+                    {/* Seção 2: Dados Pessoais e Bio */}
+                    <div className="space-y-3">
+                      <div>
+                        <label className="text-slate-400 mb-1 block">Nome Completo</label>
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          placeholder="Seu nome"
+                          className="w-full bg-black border border-white/10 rounded-xl p-2.5 text-white focus:border-yellow-400 outline-none transition-colors"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-slate-400 mb-1 block">Nome de Usuário (Apelido)</label>
+                        <input
+                          type="text"
+                          value={editNickname}
+                          onChange={(e) => setEditNickname(e.target.value)}
+                          placeholder="Ex: BladeRunner"
+                          className="w-full bg-black border border-white/10 rounded-xl p-2.5 text-white focus:border-yellow-400 outline-none transition-colors"
+                        />
+                      </div>
+
+                      {/* Bio do Patinador */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">Bio / Descrição do Perfil</label>
+                          <span
+                            className={`text-[10px] font-mono-stat ${
+                              editBio.length >= 150 ? 'text-amber-400 font-bold' : 'text-slate-500'
+                            }`}
+                          >
+                            {editBio.length}/160
+                          </span>
+                        </div>
+                        <textarea
+                          value={editBio}
+                          onChange={(e) => setEditBio(e.target.value)}
+                          maxLength={160}
+                          rows={3}
+                          placeholder="Conte sobre seu estilo de patinação, manobras favoritas, frequências de rolê ou lema..."
+                          className="w-full bg-black border border-white/10 rounded-xl p-2.5 text-white focus:border-yellow-400 outline-none transition-colors resize-none leading-relaxed"
+                        />
+                        <p className="text-[10px] text-slate-500 mt-0.5 font-sans">
+                          Sua bio será exibida no seu perfil e para outros patinadores na comunidade.
+                        </p>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-slate-400">E-mail da Conta</label>
+                          <span className="text-[10px] text-slate-500 font-mono-stat flex items-center gap-1">
+                            <Lock className="w-2.5 h-2.5" /> Vinculado ao cadastro
+                          </span>
+                        </div>
+                        <input
+                          type="email"
+                          value={registeredEmail}
+                          disabled
+                          className="w-full bg-black/60 border border-white/10 rounded-xl p-2.5 text-slate-400 cursor-not-allowed outline-none select-none font-mono-stat text-xs"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-slate-400 mb-1 block">Telefone</label>
+                        <input
+                          type="tel"
+                          value={editPhone}
+                          onChange={(e) => setEditPhone(e.target.value)}
+                          placeholder="(11) 99999-9999"
+                          className="w-full bg-black border border-white/10 rounded-xl p-2.5 text-white focus:border-yellow-400 outline-none transition-colors"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="text-slate-400 mb-1 block">Telefone</label>
-                      <input 
-                        type="tel" 
-                        value={editPhone}
-                        onChange={(e) => setEditPhone(e.target.value)}
-                        className="w-full bg-black border border-white/10 rounded-xl p-2.5 text-white focus:border-yellow-400 outline-none"
-                      />
-                    </div>
+
+                    {/* Botões de Ação */}
                     <div className="flex items-center gap-2 pt-2">
                       <button
                         type="button"
                         onClick={() => {
                           setEditName(user.name);
                           setEditNickname(user.nickname);
+                          setEditBio(user.bio || '');
+                          setEditAvatar(user.avatar);
+                          setAvatarPreview(null);
                           setEditPhone(settings.account.phone);
                           setIsEditingProfile(false);
                         }}
@@ -277,14 +594,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         onClick={() => {
                           if (onUpdateUser) {
-                            onUpdateUser({ name: editName, nickname: editNickname });
+                            onUpdateUser({
+                              name: editName,
+                              nickname: editNickname,
+                              bio: editBio,
+                              avatar: editAvatar,
+                            });
                           }
-                          updateSetting('account', 'phone', editPhone, 'Perfil atualizado com sucesso.');
+                          updateSetting('account', 'phone', editPhone, 'Perfil e foto atualizados com sucesso!');
                           setIsEditingProfile(false);
                         }}
-                        className="flex-1 py-2.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black text-xs font-bold font-mono-stat uppercase tracking-wider transition-colors cursor-pointer"
+                        className="flex-1 py-2.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black text-xs font-black font-mono-stat uppercase tracking-wider transition-colors cursor-pointer shadow-[0_0_15px_rgba(252,232,3,0.3)]"
                       >
-                        Salvar
+                        Salvar Alterações
                       </button>
                     </div>
                   </div>
@@ -293,12 +615,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="space-y-2 text-xs font-mono-stat">
                       <div className="flex items-center justify-between p-2.5 rounded-xl bg-black/40 border border-white/5">
                         <span className="text-slate-400">E-mail</span>
-                        <span className="text-white font-bold">{settings.account.email}</span>
+                        <span className="text-white font-bold truncate max-w-[210px]" title={registeredEmail}>
+                          {registeredEmail}
+                        </span>
                       </div>
 
                       <div className="flex items-center justify-between p-2.5 rounded-xl bg-black/40 border border-white/5">
                         <span className="text-slate-400">Telefone</span>
                         <span className="text-white font-bold">{settings.account.phone || 'Não informado'}</span>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-black/40 border border-white/5 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-400">Bio do Patinador</span>
+                          <span className="text-[10px] text-yellow-400/80 font-bold">
+                            {user.bio ? 'Cadastrada' : 'Vazia'}
+                          </span>
+                        </div>
+                        <p className="text-slate-200 text-[11px] italic font-medium leading-relaxed">
+                          {user.bio ? `"${user.bio}"` : 'Nenhuma bio cadastrada ainda.'}
+                        </p>
                       </div>
 
                       <div className="flex items-center justify-between p-2.5 rounded-xl bg-black/40 border border-white/5">
@@ -311,10 +647,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => setIsEditingProfile(true)}
-                      className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-300 font-mono-stat uppercase tracking-wider transition-colors cursor-pointer"
+                      id="btn-edit-profile-account"
+                      onClick={startEditingProfile}
+                      className="w-full py-2.5 rounded-xl bg-yellow-400/15 hover:bg-yellow-400/25 border border-yellow-400/50 text-xs font-black text-yellow-300 font-mono-stat uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm"
                     >
-                      Editar Dados Cadastrais
+                      <Edit3 className="w-4 h-4 text-yellow-400" />
+                      <span>Editar Informações do Perfil & Foto</span>
                     </button>
                   </>
                 )}

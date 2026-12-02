@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Target, Swords, Trophy, Route } from 'lucide-react';
+import { Target, Swords, Trophy, Route, X } from 'lucide-react';
 import { Challenge, DirectChallenge, Mission, UrbanozeiroEvent, UserProfile } from '../types';
 import { DirectChallengesHub } from './DirectChallengesHub';
 import { EventsHub } from './EventsHub';
@@ -20,6 +20,7 @@ interface DesafiosViewProps {
   onOpenCreateChallenge?: () => void;
   onStartLiveChallenge?: (challengeId: string) => void;
   onSelectZoneOnMap?: (zoneId: string) => void;
+  onClose?: () => void;
   initialTab?: 'urbanos' | 'diretos' | 'eventos';
 }
 
@@ -37,6 +38,7 @@ export const DesafiosView: React.FC<DesafiosViewProps> = ({
   onOpenCreateChallenge,
   onStartLiveChallenge,
   onSelectZoneOnMap,
+  onClose,
   initialTab = 'diretos',
 }) => {
   const [activeMainTab, setActiveMainTab] = useState<'urbanos' | 'diretos' | 'eventos' | 'segmentos'>(initialTab);
@@ -58,17 +60,32 @@ export const DesafiosView: React.FC<DesafiosViewProps> = ({
   return (
     <div className="h-full w-full overflow-y-auto overscroll-contain px-4 py-4 pb-36 bg-[#050505]">
       {/* Header */}
-      <div className="mb-4">
-        <div className="flex items-center gap-2 text-yellow-400 text-xs font-bold uppercase tracking-wider font-mono-stat">
-          <Target className="w-4 h-4" />
-          ARENA DE COMPETIÇÃO
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-yellow-400 text-xs font-bold uppercase tracking-wider font-mono-stat">
+            <Target className="w-4 h-4 shrink-0" />
+            ARENA DE COMPETIÇÃO
+          </div>
+          <h2 className="text-xl sm:text-2xl font-black text-white font-display uppercase tracking-tight mt-0.5">
+            MISSÕES & DESAFIOS
+          </h2>
+          <p className="text-xs text-slate-400 mt-1 font-medium">
+            Cumpra missões solo, dispute duelos X1 ou participe de eventos e torneios com chaveamento oficial.
+          </p>
         </div>
-        <h2 className="text-xl sm:text-2xl font-black text-white font-display uppercase tracking-tight mt-0.5">
-          MISSÕES & DESAFIOS
-        </h2>
-        <p className="text-xs text-slate-400 mt-1 font-medium">
-          Cumpra missões solo, dispute duelos X1 ou participe de eventos e torneios com chaveamento oficial.
-        </p>
+
+        {onClose && (
+          <button
+            type="button"
+            id="btn-close-desafios-view"
+            onClick={onClose}
+            aria-label="Sair da aba de desafios"
+            title="Sair dos desafios"
+            className="shrink-0 w-9 h-9 rounded-full bg-white/[0.06] hover:bg-white/15 border border-white/15 hover:border-yellow-400/50 text-slate-300 hover:text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer"
+          >
+            <X className="w-4 h-4 stroke-[2.5]" />
+          </button>
+        )}
       </div>
 
       {/* Main Mode Toggle: MISSÕES URBANAS | DESAFIOS X1 | EVENTOS */}

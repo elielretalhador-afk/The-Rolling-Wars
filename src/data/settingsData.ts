@@ -2,8 +2,8 @@ import { PlayerSettings } from '../types';
 
 export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
   account: {
-    email: 'lucas.rocha@therollingwars.com',
-    phone: '+55 (11) 98765-4321',
+    email: '',
+    phone: '',
     registeredSince: 'Junho de 2026',
     isEmailVerified: true,
     twoFactorEnabled: false,

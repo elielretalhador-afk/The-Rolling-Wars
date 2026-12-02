@@ -306,3 +306,56 @@
     opacity: 0;
   }
 }
+
+/* =========================================================================
+   ANIMATED ROUTE PREVIEW & STREAM FLOW EFFECTS
+   ========================================================================= */
+
+@keyframes route-stream-flow {
+  from {
+    stroke-dashoffset: 48;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.route-neon-flow {
+  stroke-dasharray: 8, 12;
+  animation: route-stream-flow 1.2s linear infinite;
+}
+
+@keyframes route-pulse-glow {
+  0%, 100% {
+    opacity: 0.35;
+    stroke-width: 8px;
+  }
+  50% {
+    opacity: 0.75;
+    stroke-width: 12px;
+  }
+}
+
+.route-pulse-glow {
+  animation: route-pulse-glow 2s ease-in-out infinite;
+}
+
+@keyframes skater-start-halo {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.9;
+  }
+  70% {
+    transform: scale(2.0);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.skater-start-ping {
+  animation: skater-radar 1.5s infinite;
+}
+

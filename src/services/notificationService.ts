@@ -10,8 +10,10 @@ import { NotificationPreferences } from '../types';
 
 export const SESSION_NOTIFICATION_ID = 8888;
 export const FOREGROUND_SERVICE_ID = 111;
+export const FOREGROUND_CHANNEL_ID = 'rolling_wars_session';
 
 export class NotificationService {
+  private static channelCreated = false;
   private static actionsRegistered = false;
 
   static async initPushNotifications(userId: string) {
@@ -73,6 +75,24 @@ export class NotificationService {
   }
 
   /**
+   * Garante a existência do canal oficial de notificação com alta prioridade no Android
+   */
+  static async ensureNotificationChannel() {
+    if (!Capacitor.isNativePlatform() || this.channelCreated) return;
+    try {
+      await ForegroundService.createNotificationChannel({
+        id: FOREGROUND_CHANNEL_ID,
+        name: 'THE ROLLING WARS',
+        description: 'Sessão ativa de patinação',
+        importance: 4, // High importance
+      });
+      this.channelCreated = true;
+    } catch (e) {
+      console.warn('Canal de notificação ForegroundService:', e);
+    }
+  }
+
+  /**
    * Registra os tipos de ações interativas da notificação de sessão (Android Local Notifications & Foreground)
    */
   static async registerSessionNotificationActionTypes() {
@@ -102,6 +122,53 @@ export class NotificationService {
     }
   }
 
+  private static formatTime(secs: number): string {
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    if (h > 0) {
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  /**
+   * Inicia a notificação de sessão em primeiro plano com identidade THE ROLLING WARS
+   */
+  static async startSessionNotification(params: {
+    durationSeconds: number;
+    distanceKm: number;
+    energyPercent: number;
+  }) {
+    if (!Capacitor.isNativePlatform()) return;
+    await this.ensureNotificationChannel();
+    await this.registerSessionNotificationActionTypes();
+
+    const { durationSeconds, distanceKm, energyPercent } = params;
+    const timeStr = this.formatTime(durationSeconds);
+    const distStr = distanceKm.toFixed(2).replace('.', ',');
+    const energyStr = energyPercent <= 0 ? '0% • ESGOTADA' : `${Math.round(energyPercent)}%`;
+
+    const body = `🛼 Patinação em andamento\nTempo: ${timeStr}\nDistância: ${distStr} km\nEnergia: ${energyStr}`;
+
+    try {
+      await ForegroundService.startForegroundService({
+        id: FOREGROUND_SERVICE_ID,
+        title: 'THE ROLLING WARS',
+        body,
+        smallIcon: 'ic_stat_name',
+        notificationChannelId: FOREGROUND_CHANNEL_ID,
+        serviceType: 8, // Location
+        buttons: [
+          { id: 1, title: 'PAUSAR' },
+          { id: 2, title: 'ENCERRAR' },
+        ],
+      });
+    } catch (e) {
+      console.warn('Erro ao iniciar ForegroundService:', e);
+    }
+  }
+
   /**
    * Sincroniza a notificação persistente da sessão oficial (ACTIVE ou PAUSED)
    */
@@ -119,23 +186,14 @@ export class NotificationService {
       return;
     }
 
-    const formatTime = (secs: number) => {
-      const h = Math.floor(secs / 3600);
-      const m = Math.floor((secs % 3600) / 60);
-      const s = secs % 60;
-      if (h > 0) {
-        return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-      }
-      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    };
+    await this.ensureNotificationChannel();
 
+    const timeStr = this.formatTime(durationSeconds);
     const distStr = distanceKm.toFixed(2).replace('.', ',');
-    const timeStr = formatTime(durationSeconds);
+    const energyStr = energyPercent <= 0 ? '0% • ESGOTADA' : `${Math.round(energyPercent)}%`;
 
     if (sessionStatus === 'ACTIVE') {
-      const body = energyPercent <= 0
-        ? `🛼 Patinação em andamento\nEnergia: 0%\nTempo: ${timeStr}\nDistância: ${distStr} km`
-        : `🛼 Patinação em andamento\nTempo: ${timeStr}\nDistância: ${distStr} km`;
+      const body = `🛼 Patinação em andamento\nTempo: ${timeStr}\nDistância: ${distStr} km\nEnergia: ${energyStr}`;
 
       try {
         await ForegroundService.updateForegroundService({
@@ -143,14 +201,18 @@ export class NotificationService {
           title: 'THE ROLLING WARS',
           body,
           smallIcon: 'ic_stat_name',
+          notificationChannelId: FOREGROUND_CHANNEL_ID,
           buttons: [
             { id: 1, title: 'PAUSAR' },
             { id: 2, title: 'ENCERRAR' },
           ],
         });
-      } catch (_) {}
+      } catch (_) {
+        // Fallback: se update falhar (por exemplo, serviço ainda não iniciado), tenta iniciar
+        await this.startSessionNotification({ durationSeconds, distanceKm, energyPercent });
+      }
     } else if (sessionStatus === 'PAUSED') {
-      const body = `⏸️ Patinação pausada\nTempo: ${timeStr}\nDistância: ${distStr} km`;
+      const body = `⏸️ Patinação pausada\nTempo: ${timeStr}\nDistância: ${distStr} km\nEnergia: ${energyStr}`;
 
       try {
         await ForegroundService.updateForegroundService({
@@ -158,6 +220,7 @@ export class NotificationService {
           title: 'THE ROLLING WARS',
           body,
           smallIcon: 'ic_stat_name',
+          notificationChannelId: FOREGROUND_CHANNEL_ID,
           buttons: [
             { id: 3, title: 'CONTINUAR' },
             { id: 2, title: 'ENCERRAR' },

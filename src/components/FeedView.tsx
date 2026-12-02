@@ -3,7 +3,10 @@ import { Share } from '@capacitor/share';
 import { Trophy, Swords, Calendar, Layers, Users, Compass, Heart, MessageSquare, Share2, ChevronDown, Lock, Eye, ArrowRight, Filter, ChevronLeft, Camera, Video, X, User, Activity as ActivityIcon } from 'lucide-react';
 import { publishPost } from '../lib/feedService';
 import { TelemetryService } from '../services/telemetry';
-import { Activity, ActivityFilterType, UserProfile, RankPlayer, Clan, Zone, Challenge, UrbanozeiroEvent } from '../types';
+import { Activity, ActivityFilterType, UserProfile, RankPlayer, Clan, Zone, Challenge, UrbanozeiroEvent, SocialReactionType, SocialPlayer, ActivityComment } from '../types';
+import { FeedService } from '../services/feed';
+import { FeedReactionsPicker, SOCIAL_REACTIONS } from './FeedReactionsPicker';
+import { FeedCommentSection } from './FeedCommentSection';
 
 interface FeedViewProps {
   currentUser: UserProfile;
@@ -25,6 +28,7 @@ interface FeedViewProps {
   followingIds?: string[];
   blockedIds?: string[];
   initialFilter?: ActivityFilterType;
+  friendsList?: SocialPlayer[];
 }
 
 export const FeedView: React.FC<FeedViewProps> = ({
@@ -47,6 +51,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   followingIds = [],
   blockedIds = [],
   initialFilter = "TODAS",
+  friendsList = [],
 }) => {
   const [activeFilter, setActiveFilter] = useState<ActivityFilterType>(initialFilter || "TODAS");
   const [visibleCount, setVisibleCount] = useState(8);
@@ -57,6 +62,117 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [mediaPreview, setMediaPreview] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
+  const [activeReactionPickerId, setActiveReactionPickerId] = useState<string | null>(null);
+  const [localActivities, setLocalActivities] = useState<Activity[]>(activities);
+
+  React.useEffect(() => {
+    setLocalActivities(activities);
+  }, [activities]);
+
+  const handleSelectReaction = (actId: string, reactionType: SocialReactionType) => {
+    setActiveReactionPickerId(null);
+    try {
+      const updated = FeedService.setReaction(actId, currentUser.id, reactionType);
+      if (updated) {
+        setLocalActivities((prev) =>
+          prev.map((a) => {
+            if (a.id === actId) {
+              const counts = updated.counts || {};
+              const totalLikes = Object.values(counts).reduce((sum: number, val: number) => sum + val, 0);
+              return {
+                ...a,
+                reactions: counts,
+                userReaction: updated.userReaction ?? undefined,
+                hasLiked: !!updated.userReaction,
+                likesCount: totalLikes,
+              };
+            }
+            return a;
+          })
+        );
+      }
+    } catch (e) {
+      console.warn('Failed to set reaction', e);
+    }
+  };
+
+  const handleAddCommentLocal = (
+    actId: string,
+    text: string,
+    replyToCommentId?: string,
+    taggedUsers?: { id: string; nickname: string }[]
+  ) => {
+    try {
+      const newComment = FeedService.addComment(actId, {
+        activityId: actId,
+        userId: currentUser.id,
+        userNickname: currentUser.nickname,
+        userAvatar: currentUser.avatar || '',
+        text,
+        parentId: replyToCommentId,
+        taggedUserIds: taggedUsers?.map((u) => u.id),
+        taggedUsernames: taggedUsers?.map((u) => u.nickname),
+      });
+
+      if (newComment) {
+        setLocalActivities((prev) =>
+          prev.map((a) => {
+            if (a.id === actId) {
+              const currentList = a.commentsList || [];
+              let updatedList: ActivityComment[];
+              if (replyToCommentId) {
+                updatedList = currentList.map((c) => {
+                  if (c.id === replyToCommentId) {
+                    return { ...c, replies: [...(c.replies || []), newComment] };
+                  }
+                  return c;
+                });
+              } else {
+                updatedList = [newComment, ...currentList];
+              }
+              return {
+                ...a,
+                commentsList: updatedList,
+                commentsCount: (a.commentsCount || 0) + 1,
+              };
+            }
+            return a;
+          })
+        );
+      }
+    } catch (e) {
+      console.warn('Failed to add comment', e);
+    }
+  };
+
+  const handleReactCommentLocal = (actId: string, commentId: string, reactionType: SocialReactionType) => {
+    try {
+      const updated = FeedService.reactToComment(actId, commentId, currentUser.id, reactionType);
+      if (updated) {
+        setLocalActivities((prev) =>
+          prev.map((a) => {
+            if (a.id === actId && a.commentsList) {
+              const updateRec = (list: ActivityComment[]): ActivityComment[] => {
+                return list.map((c) => {
+                  if (c.id === commentId) return { ...c, ...updated };
+                  if (c.replies && c.replies.length > 0) {
+                    return { ...c, replies: updateRec(c.replies) };
+                  }
+                  return c;
+                });
+              };
+              return { ...a, commentsList: updateRec(a.commentsList) };
+            }
+            return a;
+          })
+        );
+      }
+    } catch (e) {
+      console.warn('Failed to react to comment', e);
+    }
+  };
 
   const filters: { id: ActivityFilterType; label: string; icon: React.ElementType }[] = [
     { id: 'TODAS', label: 'TODAS', icon: Layers },
@@ -70,7 +186,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   // Helper arrays for filtering
 
   const filteredActivities = useMemo(() => {
-    let list = activities.filter((act) => !blockedIds.includes(act.playerId));
+    let list = localActivities.filter((act) => !blockedIds.includes(act.playerId));
 
     switch (activeFilter) {
       case 'MEUS_AMIGOS':
@@ -93,7 +209,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
 
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [activities, activeFilter, currentUser.id, friendIds, followingIds, blockedIds]);
+  }, [localActivities, activeFilter, currentUser.id, friendIds, followingIds, blockedIds]);
 
   const pagedActivities = useMemo(() => {
     return filteredActivities.slice(0, visibleCount);
@@ -290,29 +406,144 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 </div>
 
                 {/* Bottom Interactive Row */}
-                <div className="mt-3 pt-2.5 border-t border-white/5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => onToggleLike && onToggleLike(act.id)} className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black font-mono-stat transition-all cursor-pointer ${act.hasLiked ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40' : 'bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white'}`}>
-                      <Heart className={`w-3.5 h-3.5 ${act.hasLiked ? 'fill-current' : ''}`} />
-                      <span>{act.likesCount || 0}</span>
-                    </button>
-                    <button type="button" className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black font-mono-stat transition-all cursor-pointer bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white">
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>{act.commentsCount || 0}</span>
-                    </button>
-                    <button type="button" onClick={async () => {
-                      try {
-                        if (window.navigator && window.navigator.share) {
-                          await window.navigator.share({ title: act.title, text: act.description, url: 'https://therollingwars.com/activity/' + act.id });
-                        }
-                      } catch (e) {
-                        console.warn('Share error', e);
-                      }
-                    }} className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-black font-mono-stat transition-all cursor-pointer bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white">
-                      <Share2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
+                {(() => {
+                  const isCommentsOpen = !!expandedComments[act.id];
+                  const hasUserReaction = !!act.userReaction;
+                  const currentReactionObj = SOCIAL_REACTIONS.find((r) => r.type === act.userReaction);
+                  const isReactionPickerOpen = activeReactionPickerId === act.id;
+                  const reactionCounts = act.reactions || {};
+                  const totalReactions = Object.values(reactionCounts).reduce((sum, n) => sum + n, 0) || act.likesCount || 0;
+                  const activeReactionTypes = Object.entries(reactionCounts).filter(([_, count]) => count > 0);
+
+                  return (
+                    <div className="mt-3 pt-2.5 border-t border-white/5 relative">
+                      {/* Reaction Summary Count Bar */}
+                      {(totalReactions > 0 || (act.commentsCount && act.commentsCount > 0)) && (
+                        <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/5 text-[11px] text-slate-400 font-mono-stat">
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex items-center -space-x-1">
+                              {activeReactionTypes.slice(0, 3).map(([type]) => {
+                                const rMeta = SOCIAL_REACTIONS.find((r) => r.type === type) || SOCIAL_REACTIONS[0];
+                                return (
+                                  <span
+                                    key={type}
+                                    className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#0b131e] border border-white/20 text-xs shadow-sm"
+                                  >
+                                    {rMeta.emoji}
+                                  </span>
+                                );
+                              })}
+                              {activeReactionTypes.length === 0 && totalReactions > 0 && (
+                                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#0b131e] border border-white/20 text-xs shadow-sm">
+                                  🔥
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-semibold text-slate-300">{totalReactions}</span>
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedComments((prev) => ({ ...prev, [act.id]: !prev[act.id] }))
+                              }
+                              className="hover:underline cursor-pointer"
+                            >
+                              {act.commentsCount || 0} comentários
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Action buttons */}
+                      <div className="flex items-center justify-between gap-1 relative">
+                        {/* Reaction Picker Popup */}
+                        <FeedReactionsPicker
+                          isOpen={isReactionPickerOpen}
+                          onClose={() => setActiveReactionPickerId(null)}
+                          onSelectReaction={(rType) => handleSelectReaction(act.id, rType)}
+                          currentReaction={act.userReaction}
+                        />
+
+                        {/* Reagir Button */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!hasUserReaction) {
+                              handleSelectReaction(act.id, 'fogo');
+                            } else {
+                              setActiveReactionPickerId(isReactionPickerOpen ? null : act.id);
+                            }
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setActiveReactionPickerId(act.id);
+                          }}
+                          className={`flex-1 py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all text-xs font-semibold cursor-pointer ${
+                            hasUserReaction
+                              ? `${currentReactionObj?.color || 'text-yellow-400'} bg-yellow-400/10`
+                              : 'bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <span className="text-sm select-none">
+                            {currentReactionObj ? currentReactionObj.emoji : '🔥'}
+                          </span>
+                          <span>{currentReactionObj ? currentReactionObj.label : 'Fogo'}</span>
+                        </button>
+
+                        {/* Comentar Button */}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedComments((prev) => ({ ...prev, [act.id]: !prev[act.id] }))
+                          }
+                          className={`flex-1 py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all text-xs font-semibold cursor-pointer ${
+                            isCommentsOpen ? 'text-yellow-400 bg-yellow-400/10' : 'bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>Comentar</span>
+                        </button>
+
+                        {/* Compartilhar Button */}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              if (window.navigator && window.navigator.share) {
+                                await window.navigator.share({
+                                  title: act.title,
+                                  text: act.description,
+                                  url: 'https://therollingwars.com/activity/' + act.id,
+                                });
+                              }
+                            } catch (e) {
+                              console.warn('Share error', e);
+                            }
+                          }}
+                          className="flex-1 py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-all"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Compartilhar</span>
+                        </button>
+                      </div>
+
+                      {/* Expandable Comment Section */}
+                      {isCommentsOpen && (
+                        <FeedCommentSection
+                          activityId={act.id}
+                          comments={act.commentsList || []}
+                          currentUser={currentUser}
+                          friendsList={friendsList || []}
+                          onAddComment={handleAddCommentLocal}
+                          onReactComment={handleReactCommentLocal}
+                          onSelectPlayer={onSelectPlayer}
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })

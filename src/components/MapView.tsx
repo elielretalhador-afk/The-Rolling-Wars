@@ -179,6 +179,7 @@ export const MapView: React.FC<MapViewProps> = ({
   const activityLayersRef = useRef<{
     polyline?: L.Polyline;
     glowPolyline?: L.Polyline;
+    flowPolyline?: L.Polyline;
     startMarker?: L.CircleMarker;
     endMarker?: L.CircleMarker;
   }>({});
@@ -875,6 +876,10 @@ export const MapView: React.FC<MapViewProps> = ({
         map.removeLayer(activityLayersRef.current.polyline);
         activityLayersRef.current.polyline = undefined;
       }
+      if (activityLayersRef.current.flowPolyline) {
+        map.removeLayer(activityLayersRef.current.flowPolyline);
+        activityLayersRef.current.flowPolyline = undefined;
+      }
       if (activityLayersRef.current.startMarker) {
         map.removeLayer(activityLayersRef.current.startMarker);
         activityLayersRef.current.startMarker = undefined;
@@ -890,9 +895,9 @@ export const MapView: React.FC<MapViewProps> = ({
       // 1. Start point marker (where activity was started)
       if (!activityLayersRef.current.startMarker && rawCoords.length >= 1 && toValidLatLngTuple(rawCoords[0])) {
         const startMarker = L.circleMarker(rawCoords[0], {
-          radius: 6,
+          radius: 7,
           color: '#fce803',
-          weight: 2,
+          weight: 2.5,
           fillColor: '#090d12',
           fillOpacity: 1,
           className: 'skater-start-ping',
@@ -902,20 +907,24 @@ export const MapView: React.FC<MapViewProps> = ({
         activityLayersRef.current.startMarker.setLatLng(rawCoords[0]);
       }
 
-      // 2. Sequential polyline trace (Neon glow + core line using ALL GPS points)
+      // 2. Sequential polyline trace (Neon glow + core line + animated flow dash)
       if (rawCoords.length >= 2) {
         const leafletCoords = rawCoords as L.LatLngTuple[];
 
         if (activityLayersRef.current.polyline && activityLayersRef.current.glowPolyline) {
           activityLayersRef.current.glowPolyline.setLatLngs(leafletCoords);
           activityLayersRef.current.polyline.setLatLngs(leafletCoords);
+          if (activityLayersRef.current.flowPolyline) {
+            activityLayersRef.current.flowPolyline.setLatLngs(leafletCoords);
+          }
         } else {
           const glowPolyline = L.polyline(leafletCoords, {
             color: '#fce803',
-            weight: 8,
-            opacity: 0.35,
+            weight: 10,
+            opacity: 0.4,
             lineCap: 'round',
             lineJoin: 'round',
+            className: 'route-pulse-glow',
           }).addTo(map);
 
           const polyline = L.polyline(leafletCoords, {
@@ -926,8 +935,17 @@ export const MapView: React.FC<MapViewProps> = ({
             lineJoin: 'round',
           }).addTo(map);
 
+          const flowPolyline = L.polyline(leafletCoords, {
+            color: '#ffffff',
+            weight: 2,
+            opacity: 0.85,
+            lineCap: 'round',
+            className: 'route-neon-flow',
+          }).addTo(map);
+
           activityLayersRef.current.glowPolyline = glowPolyline;
           activityLayersRef.current.polyline = polyline;
+          activityLayersRef.current.flowPolyline = flowPolyline;
         }
 
         // 3. End point marker (when viewing historical session)
@@ -1096,8 +1114,9 @@ export const MapView: React.FC<MapViewProps> = ({
         const bounds = L.latLngBounds(coords as L.LatLngTuple[]);
         if (bounds.isValid()) {
           map.flyToBounds(bounds, {
-            padding: [70, 70],
-            duration: 1.0,
+            padding: [85, 85],
+            duration: 1.4,
+            easeLinearity: 0.25,
             maxZoom: 16,
           });
         }
@@ -1105,7 +1124,7 @@ export const MapView: React.FC<MapViewProps> = ({
         console.warn('Error flying to historical bounds:', err);
       }
     }
-  }, [viewedHistoricalSession?.id]);
+  }, [viewedHistoricalSession?.id, viewedHistoricalSession?.track?.length]);
 
   // Render & Highlight Selected Challenge Target & Challenge Route on Map ("BORA!!")
   useEffect(() => {

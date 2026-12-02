@@ -131,8 +131,10 @@ export interface UserProfile {
   authId?: string;
   name: string;
   nickname: string;
+  email?: string;
   tag: string;
   avatar: string;
+  bio?: string;
   level: number;
   xp: number;
   nextLevelXp: number;
@@ -379,6 +381,7 @@ export interface RankPlayer {
   name?: string;
   tag?: string;
   avatar: string;
+  bio?: string;
   crew: string;
   city?: string;
   level: number;
@@ -1731,6 +1734,7 @@ export interface SocialPlayer {
   nickname: string;
   tag: string;
   avatar: string;
+  bio?: string;
   level: number;
   xp: number;
   nextLevelXp?: number;
@@ -1993,6 +1997,30 @@ export type ActivityFilterType =
   | 'DESAFIOS'
   | 'EVENTOS';
 
+export type SocialReactionType = 'fogo' | 'riso' | 'deboche' | 'trofeu' | 'uau' | 'raiva' | 'curtir' | 'patins';
+
+export interface CommentReaction {
+  userId: string;
+  type: SocialReactionType;
+}
+
+export interface ActivityComment {
+  id: string;
+  activityId: string;
+  parentId?: string; // se for resposta a outro comentário
+  userId: string;
+  userNickname: string;
+  userAvatar?: string;
+  userTag?: string;
+  text: string;
+  createdAt: string;
+  taggedUserIds?: string[];
+  taggedUsernames?: string[];
+  reactions?: Record<string, number>; // { curtir: 2, fogo: 1 }
+  userReaction?: SocialReactionType;
+  replies?: ActivityComment[];
+}
+
 export interface Activity {
   id: string;
   authId?: string;
@@ -2013,7 +2041,11 @@ export interface Activity {
   likesCount?: number;
   hasLiked?: boolean;
   commentsCount?: number;
-  reactions?: Record<string, number>;
+  reactions?: Record<string, number>; // { curtir: 5, fogo: 3, patins: 1 }
+  userReaction?: SocialReactionType; // reação escolhida pelo jogador atual
+  commentsList?: ActivityComment[];
+  taggedFriends?: { id: string; name: string; nickname: string }[];
+  locationName?: string;
   // Flags contextuais
   isOwnActivity?: boolean;
   isFriend?: boolean;

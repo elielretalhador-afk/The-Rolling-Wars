@@ -11,14 +11,13 @@ type AuthMode = 'login' | 'register' | 'forgot';
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   const [mode, setMode] = useState<AuthMode>('login');
   
+  const [loginIdentifier, setLoginIdentifier] = useState('');
   const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [username, setUsername] = useState('');
 
   const [error, setError] = useState('');
-
-  
   const [successMsg, setSuccessMsg] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
@@ -30,23 +29,43 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
 
     try {
       if (mode === 'login') {
-        await AuthService.login(username, password);
+        if (!loginIdentifier.trim()) {
+          throw new Error("Informe seu nome de usuário ou e-mail.");
+        }
+        if (!password) {
+          throw new Error("Informe sua senha.");
+        }
+        await AuthService.login(loginIdentifier, password);
         onLoginSuccess();
       } else if (mode === 'register') {
+        if (!email.trim()) {
+          throw new Error("Informe seu e-mail.");
+        }
+        if (!username.trim()) {
+          throw new Error("Informe seu nome de usuário.");
+        }
+        if (password.length < 6) {
+          throw new Error("A senha deve ter no mínimo 6 caracteres.");
+        }
         if (password !== confirmPassword) {
           throw new Error("As senhas não coincidem.");
         }
         await AuthService.register(username, email, password);
         onLoginSuccess();
       } else if (mode === 'forgot') {
+        if (!email.trim()) {
+          throw new Error("Informe seu e-mail para recuperação.");
+        }
         await AuthService.requestPasswordReset(email);
         setSuccessMsg('E-mail de redefinição enviado! Verifique sua caixa de entrada.');
       }
     } catch (err: any) {
       if (err.code === 'auth/invalid-credential' || err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password') {
-        setError('Nome de usuário ou senha incorretos.');
+        setError('Nome de usuário, e-mail ou senha incorretos.');
+      } else if (err.code === 'auth/use-google-signin') {
+        setError(err.message || "Esta conta foi criada com o Google. Clique abaixo em 'Continuar com Google'.");
       } else if (err.code === 'auth/email-already-in-use') {
-        setError('Este e-mail já está cadastrado.');
+        setError('Este e-mail já está cadastrado. Faça login com sua senha.');
       } else if (err.code === 'auth/username-already-in-use') {
         setError('Este nome de usuário já está em uso.');
       } else if (err.code === 'auth/invalid-username') {
@@ -57,6 +76,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
         setError(err.message);
       } else if (err.code === 'auth/weak-password') {
         setError('A senha deve ter pelo menos 6 caracteres.');
+      } else if (err.code === 'auth/invalid-email') {
+        setError('Formato de e-mail inválido.');
+      } else if (err.code === 'auth/operation-not-allowed') {
+        setError('O provedor de e-mail/senha no Firebase está desativado. Utilize "Continuar com Google" ou crie sua conta de jogador.');
       } else {
         setError(err.message || 'Falha na autenticação.');
       }
@@ -122,57 +145,116 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
             </div>
           )}
 
-          {(mode === 'login' || mode === 'register') && (
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">NOME DE USUÁRIO</label>
-              <input
-                type="text"
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="seu_apelido"
-                className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
-              />
-            </div>
+          {/* FLUXO DE LOGIN: NOME DE USUÁRIO OU E-MAIL + SENHA */}
+          {mode === 'login' && (
+            <>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">
+                  NOME DE USUÁRIO OU E-MAIL
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={loginIdentifier}
+                  onChange={(e) => setLoginIdentifier(e.target.value)}
+                  placeholder="seu_apelido ou seu@email.com"
+                  autoComplete="username"
+                  className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">
+                  SENHA
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
+                />
+              </div>
+            </>
           )}
 
-          {(mode === 'register' || mode === 'forgot') && (
+          {/* FLUXO DE CADASTRO: 1. E-MAIL, 2. NOME DE USUÁRIO, 3. SENHA, 4. CONFIRMAR SENHA */}
+          {mode === 'register' && (
+            <>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">
+                  1. E-MAIL
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="email@exemplo.com"
+                  autoComplete="email"
+                  className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">
+                  2. NOME DE USUÁRIO
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="seu_apelido (sem espaços ou @)"
+                  autoComplete="username"
+                  className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">
+                  3. SENHA
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  autoComplete="new-password"
+                  className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">
+                  4. CONFIRMAR SENHA
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Repita sua senha"
+                  autoComplete="new-password"
+                  className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
+                />
+              </div>
+            </>
+          )}
+
+          {/* FLUXO DE RECUPERAÇÃO DE SENHA */}
+          {mode === 'forgot' && (
             <div className="flex flex-col gap-1.5">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">E-MAIL</label>
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">E-MAIL CADASTRADO</label>
               <input
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="email@exemplo.com"
-                className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
-              />
-            </div>
-          )}
-
-          {(mode === 'login' || mode === 'register') && (
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">SENHA</label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
-              />
-            </div>
-          )}
-
-          {mode === 'register' && (
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider ml-1">CONFIRMAR SENHA</label>
-              <input
-                type="password"
-                required
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="••••••••"
                 className="w-full bg-[#0a0a0a] border border-neutral-800 rounded-xl px-4 py-3.5 text-white text-sm focus:outline-none focus:border-[#fce803]/50 transition-colors"
               />
             </div>
@@ -187,8 +269,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
               <div className="w-5 h-5 rounded-full border-2 border-black/20 border-t-black animate-spin" />
             ) : (
               mode === 'login' ? 'ENTRAR' :
-              mode === 'register' ? 'CRIAR IDENTIDADE' :
-              'ENVIAR CÓDIGO'
+              mode === 'register' ? 'CRIAR CONTA' :
+              'ENVIAR LINK DE RECUPERAÇÃO'
             )}
           </button>
         </form>
