@@ -1,6 +1,7 @@
 import React from 'react';
 import { Bell, Flame, Activity, Users, Shield, Zap, Search, Settings } from 'lucide-react';
 import { UserProfile, VirtualWallet, UserEnergy } from '../types';
+import { SoundService } from '../services/soundService';
 
 interface HeaderProps {
   user: UserProfile;
@@ -49,7 +50,10 @@ export const Header: React.FC<HeaderProps> = ({
       <button
         type="button"
         id="btn-header-player-profile"
-        onClick={onOpenProfile}
+        onClick={() => {
+          SoundService.play('ui_tap');
+          onOpenProfile?.();
+        }}
         className="group relative flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-1.5 rounded-2xl bg-gradient-to-r from-[#141d29] via-[#0d1219] to-[#05070a] border border-white/15 hover:border-yellow-400/60 shadow-[0_4px_14px_rgba(0,0,0,0.65)] active:scale-[0.99] transition-all text-left cursor-pointer"
         title="Abrir Perfil do Jogador"
         aria-label="Ver Perfil"
@@ -86,6 +90,7 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={(e) => {
               if (onOpenEnergy) {
                 e.stopPropagation();
+                SoundService.play('ui_modal_open');
                 onOpenEnergy();
               }
             }}
@@ -139,7 +144,10 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             id="btn-open-search-header"
-            onClick={onOpenSearch}
+            onClick={() => {
+              SoundService.play('ui_modal_open');
+              onOpenSearch();
+            }}
             className="relative p-2 rounded-xl bg-[#111822] hover:bg-[#182330] border border-white/10 hover:border-yellow-400/50 text-slate-300 hover:text-yellow-400 shadow-[0_2px_8px_rgba(0,0,0,0.5)] active:scale-95 transition-all cursor-pointer"
             title="Busca e Descoberta Global"
             aria-label="Buscar Jogadores, Zonas e Rotas"
@@ -156,7 +164,10 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             id="btn-open-social-header"
-            onClick={onOpenSocial}
+            onClick={() => {
+              SoundService.play('ui_nav', { intensity: 0.33 });
+              onOpenSocial();
+            }}
             className="relative p-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 hover:border-yellow-400 text-white shadow-[0_0_10px_rgba(29,78,216,0.6)] active:scale-95 transition-all cursor-pointer"
             title="Amigos e Perfil Social"
             aria-label="Abrir Amigos"
@@ -170,7 +181,10 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             id="btn-open-activity-feed-header"
-            onClick={onOpenActivityFeed}
+            onClick={() => {
+              SoundService.play('ui_modal_open');
+              onOpenActivityFeed();
+            }}
             className="relative p-2 rounded-xl bg-[#111822] hover:bg-[#182330] border border-white/10 hover:border-cyan-400/50 text-slate-300 hover:text-cyan-400 shadow-[0_2px_8px_rgba(0,0,0,0.5)] active:scale-95 transition-all cursor-pointer"
             title="Social & Central de Atividades"
             aria-label="Abrir Central de Atividades"
@@ -183,7 +197,10 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           type="button"
           id="btn-open-notifications"
-          onClick={onOpenNotifications}
+          onClick={() => {
+            SoundService.play('ui_modal_open');
+            onOpenNotifications?.();
+          }}
           className="relative p-2 rounded-xl bg-[#111822] hover:bg-[#182330] border border-white/10 hover:border-yellow-400/50 text-slate-300 hover:text-white shadow-[0_2px_8px_rgba(0,0,0,0.5)] active:scale-95 transition-all cursor-pointer"
           title="Central de Notificações"
           aria-label="Abrir Notificações"
@@ -201,7 +218,10 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             id="btn-open-settings-header"
-            onClick={onOpenSettings}
+            onClick={() => {
+              SoundService.play('ui_modal_open');
+              onOpenSettings();
+            }}
             className="relative p-2 rounded-xl bg-[#111822] hover:bg-[#182330] border border-white/10 hover:border-yellow-400/50 text-slate-300 hover:text-yellow-400 shadow-[0_2px_8px_rgba(0,0,0,0.5)] active:scale-95 transition-all cursor-pointer"
             title="Configurações & Preferências"
             aria-label="Abrir Configurações"

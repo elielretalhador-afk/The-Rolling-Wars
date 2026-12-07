@@ -1,7 +1,8 @@
 import { TelemetryService } from './services/telemetry';
+import { SoundService } from './services/soundService';
 import { EconomyService } from './services/economyService';
 import { auth, db, functions } from './lib/firebase';
-import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, setDoc, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { onAuthStateChanged } from 'firebase/auth';
 import { fetchFeed } from './lib/feedService';
@@ -18,35 +19,15 @@ import { EnergyService, DEFAULT_USER_ENERGY } from './services/energyService';
 import { EnergyModal } from './components/EnergyModal';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createNewPlayerProfile } from './utils/userProfileHelper';
+import { awaitCleanReleaseReset, wipeAllLocalAppStorage } from './utils/cleanReleaseReset';
+import { fetchStreetBridgePoints, GpsKalmanFilter } from './utils/gpsFilter';
 import { Geolocation } from '@capacitor/geolocation';
 import { Capacitor } from '@capacitor/core';
 import { ForegroundService } from '@capawesome-team/capacitor-android-foreground-service';
 import {
-  CURRENT_USER,
-  INITIAL_ZONES,
-  INITIAL_NOTIFICATIONS,
   INITIAL_ACHIEVEMENTS,
-  INITIAL_CLANS,
-  INITIAL_DIRECT_CHALLENGES,
-  INITIAL_EVENTS,
-  INITIAL_SESSION_HISTORY,
-  MOCK_CHALLENGES,
-  MOCK_LEADERBOARD,
-  MOCK_LIVE_CHALLENGE,
-  MOCK_MEDALS,
-  MOCK_ROUTES,
-  MOCK_TITLES,
-  USER_INITIAL_COORDINATES,
-  INITIAL_PLAYER_PROGRESSION,
   LEVEL_DEFINITIONS,
-  INITIAL_MISSIONS,
 } from './data/mockData';
-import {
-  INITIAL_SOCIAL_PLAYERS,
-  INITIAL_PLAYER_RELATIONSHIPS,
-  INITIAL_PUBLIC_ACTIVITIES,
-  DEFAULT_PLAYER_PRIVACY_SETTINGS,
-} from './data/socialData';
 import { Header } from './components/Header';
 import { MapView, toValidLatLngTuple } from './components/MapView';
 import { SkaterHud } from './components/SkaterHud';
@@ -98,21 +79,6 @@ import { SettingsModal } from './components/SettingsModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { HelpSupportModal } from './components/HelpSupportModal';
 import { DEFAULT_PLAYER_SETTINGS } from './data/settingsData';
-import {
-  INITIAL_VIRTUAL_WALLET,
-  executeEarnCoins,
-  executeSpendCoins,
-  executeAdjustment,
-} from './data/economyData';
-import {
-  INITIAL_SECURITY_EVENTS,
-  INITIAL_AUDIT_LOGS,
-  INITIAL_PLAYER_REPORTS,
-  createAuditLog,
-  validateRewardClaimIdempotency,
-  analyzeTelemetryPlausibility,
-} from './data/securityData';
-import { INITIAL_ACTIVITIES } from './data/activityData';
 import { BottomNav } from './components/BottomNav';
 import { RotasView } from './components/RotasView';
 import { RankingView } from './components/RankingView';
@@ -293,6 +259,7 @@ const SprintOverlay: React.FC<{ attempt: any }> = ({ attempt }) => {
 export default function App() {
   React.useEffect(() => {
     TelemetryService.logEvent({ eventName: 'app_started', category: 'APP' });
+    SoundService.initAutoUnlock();
   }, []);
   const [authState, setAuthState] = useState<'LOADING' | 'AUTHENTICATED' | 'UNAUTHENTICATED' | 'ERROR'>('LOADING');
   const [firebaseUid, setFirebaseUid] = useState<string | null>(() => auth.currentUser?.uid || null);
@@ -396,46 +363,81 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(async () => {
+    const previousUserId = userRef.current?.id;
     await AuthService.logout();
     localStorage.removeItem('urbanozeiro_user');
+    if (previousUserId) {
+      localStorage.removeItem(`urbanozeiro_user_${previousUserId}`);
+    }
     setUser(createNewPlayerProfile('usr_guest'));
     setNotifications([]);
+    setActivities([]);
+    setSessionHistory([]);
+    setSocialPlayers([]);
+    setUserClan(null);
+    setAuthState('UNAUTHENTICATED');
+    setIsSettingsModalOpen(false);
+  }, []);
+
+  const handleDeleteAccount = useCallback(async () => {
+    const currentId = userRef.current?.authId || userRef.current?.id;
+    await AuthService.deleteCurrentAccount(currentId);
+    setUser(createNewPlayerProfile('usr_guest'));
+    setNotifications([]);
+    setActivities([]);
+    setSessionHistory([]);
+    setSocialPlayers([]);
+    setClans([]);
+    setUserClan(null);
+    setPlayerSettings(DEFAULT_PLAYER_SETTINGS);
+    setIsOnboardingOpen(true);
     setAuthState('UNAUTHENTICATED');
     setIsSettingsModalOpen(false);
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      setFirebaseUid(firebaseUser?.uid || null);
-      if (firebaseUser) {
-        TelemetryService.logEvent({ eventName: 'auth_success', category: 'AUTH', details: { uid: firebaseUser.uid } });
-        await loadUserProfileForId(firebaseUser.uid, {
-          email: firebaseUser.email || '',
-          name: firebaseUser.displayName || '',
-          avatar: firebaseUser.photoURL || undefined
-        });
+    let isMounted = true;
+    let unsubscribe: (() => void) | undefined;
 
-        // Dispara fila de sincronização agora que temos o Firebase Auth
-        DatabaseService.processSyncQueue().catch(console.error);
-        DatabaseService.getZonesInRegion(null).then(z => setZones(z));
-      } else {
-        // Se o Firebase Auth está desconectado, verificar se há uma sessão de jogador local válida
-        const localSession = await AuthService.getCurrentUser();
-        if (localSession && localSession.uid) {
-          await loadUserProfileForId(localSession.uid, {
-            email: localSession.email,
-            name: localSession.name,
-            username: localSession.username,
-            avatar: localSession.avatar
+    awaitCleanReleaseReset().then(() => {
+      if (!isMounted) return;
+      unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+        if (!isMounted) return;
+        setFirebaseUid(firebaseUser?.uid || null);
+        if (firebaseUser) {
+          TelemetryService.logEvent({ eventName: 'auth_success', category: 'AUTH', details: { uid: firebaseUser.uid } });
+          await loadUserProfileForId(firebaseUser.uid, {
+            email: firebaseUser.email || '',
+            name: firebaseUser.displayName || '',
+            avatar: firebaseUser.photoURL || undefined
           });
+
+          // Dispara fila de sincronização agora que temos o Firebase Auth
+          DatabaseService.processSyncQueue().catch(console.error);
+          DatabaseService.getZonesInRegion(null).then(z => setZones(z));
         } else {
-          setAuthState('UNAUTHENTICATED');
-          localStorage.removeItem('urbanozeiro_user');
-          setUser(createNewPlayerProfile('usr_guest'));
+          // Se o Firebase Auth está desconectado, verificar se há uma sessão de jogador local válida
+          const localSession = await AuthService.getCurrentUser();
+          if (localSession && localSession.uid) {
+            await loadUserProfileForId(localSession.uid, {
+              email: localSession.email,
+              name: localSession.name,
+              username: localSession.username,
+              avatar: localSession.avatar
+            });
+          } else {
+            setAuthState('UNAUTHENTICATED');
+            localStorage.removeItem('urbanozeiro_user');
+            setUser(createNewPlayerProfile('usr_guest'));
+          }
         }
-      }
+      });
     });
-    return () => unsubscribe();
+
+    return () => {
+      isMounted = false;
+      if (unsubscribe) unsubscribe();
+    };
   }, [loadUserProfileForId]);
 
     useEffect(() => {
@@ -461,20 +463,59 @@ export default function App() {
       
       if (firebaseUid && firebaseUid === (user.authId || user.id)) {
         unsubscribeNotifs = SocialService.subscribeToNotifications(firebaseUid, (notifs) => {
-          const mappedNotifs = notifs.map(n => ({
-            id: n.id,
-            authId: n.recipientId,
-            type: n.type as AppNotificationType,
-            title: n.title || (n.type === "friend_request" ? "Nova Solicitação" : n.type === "friend_accept" ? "Amizade Aceita" : n.type === "new_record" ? "Novo Recorde!" : n.type === "record_beaten" ? "Seu recorde foi superado!" : "Notificação"),
-            message: n.message || "",
-            timeAgo: "agora",
-            timestamp: n.createdAt ? new Date(n.createdAt?.toMillis ? n.createdAt.toMillis() : Date.now()).toISOString() : new Date().toISOString(),
-            isRead: !!n.read,
-            actionType: n.actionType || (n.type === "cla" ? "open_clan_profile" : n.type === "friend_request" ? "open_social_hub" : n.type === "friend_accept" ? "open_profile" : "open_zone"),
-            actionPayload: n.actionPayload || (n.type === "cla" ? { clanId: n.clanId } : n.type === "friend_request" ? { tab: "friends" } : n.type === "friend_accept" ? { playerId: n.senderId } : {})
-          }));
+          const formatRelative = (ms: number) => {
+            const diffMin = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+            if (diffMin < 1) return 'Agora';
+            if (diffMin < 60) return `${diffMin} min`;
+            const diffHours = Math.floor(diffMin / 60);
+            if (diffHours < 24) return `${diffHours}h`;
+            const diffDays = Math.floor(diffHours / 24);
+            return `${diffDays}d`;
+          };
+
+          const mappedNotifs = notifs.map(n => {
+            const createdMs = n.createdAt?.toMillis
+              ? n.createdAt.toMillis()
+              : (typeof n.createdAt === 'number' ? n.createdAt : Date.now());
+            const defaultTitle =
+              n.type === 'friend_request'
+                ? 'Nova Solicitação'
+                : n.type === 'friend_accept'
+                ? 'Amizade Aceita'
+                : n.type === 'new_follower'
+                ? 'Novo Seguidor'
+                : n.type === 'TAGGED_IN_COMMENT'
+                ? 'Menção no Feed'
+                : n.type === 'new_record'
+                ? 'Novo Recorde!'
+                : n.type === 'record_beaten'
+                ? 'Seu recorde foi superado!'
+                : 'Notificação';
+            const displayMsg = n.senderName && n.message && !n.message.startsWith(n.senderName) && (n.type === 'friend_request' || n.type === 'friend_accept' || n.type === 'new_follower')
+              ? `${n.senderName} ${n.message}`
+              : (n.message || '');
+            return {
+              id: n.id,
+              authId: n.recipientId,
+              type: n.type as AppNotificationType,
+              title: n.title || defaultTitle,
+              message: displayMsg,
+              timeAgo: formatRelative(createdMs),
+              timestamp: new Date(createdMs).toISOString(),
+              isRead: !!n.read,
+              actionType: n.actionType || (n.type === 'cla' ? 'open_clan_profile' : n.type === 'friend_request' ? 'open_social_hub' : n.type === 'friend_accept' || n.type === 'new_follower' ? 'open_profile' : n.type === 'TAGGED_IN_COMMENT' ? 'FEED_POST' : 'open_zone'),
+              actionPayload: n.actionPayload || (n.type === 'cla' ? { clanId: n.clanId } : n.type === 'friend_request' ? { tab: 'friends' } : (n.type === 'friend_accept' || n.type === 'new_follower') ? { playerId: n.senderId } : {})
+            };
+          });
           setNotifications(mappedNotifs);
         });
+      } else if (user?.id) {
+        try {
+          const savedLocal = localStorage.getItem(`urb_local_notifs_${user.id}`);
+          setNotifications(savedLocal ? JSON.parse(savedLocal) : []);
+        } catch {
+          setNotifications([]);
+        }
       }
     }
 
@@ -529,7 +570,7 @@ export default function App() {
         setZones(regionZones);
       } catch (e: any) {
         console.error('Error loading zones via Service', e);
-        setZones(INITIAL_ZONES);
+        setZones([]);
       }
     };
     loadInitialZones();
@@ -615,9 +656,11 @@ export default function App() {
         sessionStartEnergyRef.current = res.energy.current;
         sessionDurationAtRechargeRef.current = sessionDuration;
       }
+      SoundService.play('energy_recharge');
       showToast('⚡ Recarga Gratuita Diária de 100% aplicada!');
       return true;
     }
+    SoundService.play('ui_error');
     showToast(res.error || 'Falha ao aplicar recarga diária.');
     return false;
   };
@@ -631,9 +674,11 @@ export default function App() {
         sessionDurationAtRechargeRef.current = sessionDuration;
         hasAlertedZeroEnergyInSessionRef.current = false;
       }
+      SoundService.play('energy_recharge');
       showToast('⚡ +20% de Energia (18 minutos) creditados com sucesso!');
       return true;
     }
+    SoundService.play('ui_error');
     showToast(res.error || 'Falha ao processar anúncio de recompensa.');
     return false;
   };
@@ -778,7 +823,7 @@ export default function App() {
   };
 
 
-    const [activities, setActivities] = useState<any[]>(INITIAL_ACTIVITIES || []);
+  const [activities, setActivities] = useState<any[]>([]);
   const [feedHasMore, setFeedHasMore] = useState(true);
   const [isLoadingFeed, setIsLoadingFeed] = useState(false);
   const [activityFeedInitialFilter, setActivityFeedInitialFilter] = useState<any>('TODAS');
@@ -798,18 +843,28 @@ export default function App() {
   const [directChallenges, setDirectChallenges] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
   useEffect(() => {
-    AuthService.getCurrentUser().then(session => {
-      if (session && session.uid) {
-        loadUserProfileForId(session.uid, {
-          email: session.email,
-          name: session.name,
-          username: session.username,
-          avatar: session.avatar
-        });
-      } else if (!auth.currentUser) {
-        setAuthState('UNAUTHENTICATED');
-      }
-    }).catch(() => setAuthState('UNAUTHENTICATED'));
+    let isMounted = true;
+    awaitCleanReleaseReset().then(() => {
+      if (!isMounted) return;
+      AuthService.getCurrentUser().then(session => {
+        if (!isMounted) return;
+        if (session && session.uid) {
+          loadUserProfileForId(session.uid, {
+            email: session.email,
+            name: session.name,
+            username: session.username,
+            avatar: session.avatar
+          });
+        } else if (!auth.currentUser) {
+          setAuthState('UNAUTHENTICATED');
+        }
+      }).catch(() => {
+        if (isMounted) setAuthState('UNAUTHENTICATED');
+      });
+    });
+    return () => {
+      isMounted = false;
+    };
   }, [loadUserProfileForId]);
   const [isDbReady, setIsDbReady] = useState<boolean>(true);
   const [dbError, setDbError] = useState<any>(null);
@@ -847,7 +902,16 @@ export default function App() {
   const [missions, setMissions] = useState<any[]>([]);
   
   const [isStatisticsModalOpen, setIsStatisticsModalOpen] = useState(false);
-  const [achievements, setAchievements] = useState<any[]>(INITIAL_ACHIEVEMENTS || []);
+  const [achievements, setAchievements] = useState<any[]>(() =>
+    (INITIAL_ACHIEVEMENTS || []).map((ach) => ({
+      ...ach,
+      progress: 0,
+      currentProgress: 0,
+      unlocked: false,
+      isUnlocked: false,
+      unlockedAt: undefined,
+    }))
+  );
   const [medals, setMedals] = useState<any[]>([]);
   const [titles, setTitles] = useState<any[]>([]);
   const [userClan, setUserClan] = useState<any>(null);
@@ -860,7 +924,7 @@ export default function App() {
   const [seasonModalTab, setSeasonModalTab] = useState<'visao_geral' | 'ranking' | 'recompensas' | 'historico'>('visao_geral');
   const [isSessionHistoryModalOpen, setIsSessionHistoryModalOpen] = useState(false);
   const [selectedHistoryDetailSession, setSelectedHistoryDetailSession] = useState<any>(null);
-  const [notifications, setNotifications] = useState<any[]>(INITIAL_NOTIFICATIONS || []);
+  const [notifications, setNotifications] = useState<any[]>([]);
   const [celebrationAchievement, setCelebrationAchievementState] = useState<any>(null);
 
   // Fallbacks for specific typed events
@@ -894,7 +958,7 @@ export default function App() {
   const [isClanLeaderboardModalOpen, setIsClanLeaderboardModalOpen] = useState(false);
   const [isCreateClanModalOpen, setIsCreateClanModalOpen] = useState(false);
   const [isJoinClanModalOpen, setIsJoinClanModalOpen] = useState(false);
-  const [clans, setClans] = useState<any[]>(INITIAL_CLANS || []);
+  const [clans, setClans] = useState<any[]>([]);
 
   const [followListMode, setFollowListMode] = useState<any>('followers');
   const [isFollowListModalOpen, setIsFollowListModalOpen] = useState(false);
@@ -1043,13 +1107,22 @@ export default function App() {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [settingsInitialEditProfile, setSettingsInitialEditProfile] = useState(false);
   const [isEquipmentModalOpen, setIsEquipmentModalOpen] = useState(false);
+
   const [playerSettings, setPlayerSettings] = useState<any>(() => {
-    let email = '';
+    let savedSettings: any = null;
     try {
-      const savedAuth = localStorage.getItem('urbanozeiro_auth_token');
-      if (savedAuth) {
-        const parsed = JSON.parse(savedAuth);
-        if (parsed.email) email = parsed.email;
+      const rawSettings = localStorage.getItem('urbanozeiro_player_settings');
+      if (rawSettings) savedSettings = JSON.parse(rawSettings);
+    } catch (e) {}
+
+    let email = savedSettings?.account?.email || '';
+    try {
+      if (!email) {
+        const savedAuth = localStorage.getItem('urbanozeiro_auth_token');
+        if (savedAuth) {
+          const parsed = JSON.parse(savedAuth);
+          if (parsed.email) email = parsed.email;
+        }
       }
     } catch (e) {}
     if (!email && auth.currentUser?.email) {
@@ -1057,12 +1130,45 @@ export default function App() {
     }
     return {
       ...DEFAULT_PLAYER_SETTINGS,
+      ...(savedSettings || {}),
+      audioHaptics: {
+        ...DEFAULT_PLAYER_SETTINGS.audioHaptics,
+        ...(savedSettings?.audioHaptics || {}),
+      },
       account: {
         ...DEFAULT_PLAYER_SETTINGS.account,
+        ...(savedSettings?.account || {}),
         email: email || '',
       }
     };
   });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('urbanozeiro_player_settings', JSON.stringify(playerSettings));
+    } catch (e) {}
+    SoundService.configure(
+      playerSettings?.audioHaptics?.soundEffectsEnabled ?? true,
+      playerSettings?.audioHaptics?.soundVolume ?? 80
+    );
+  }, [playerSettings]);
+
+  useEffect(() => {
+    const handleExternalAudioSync = (e: any) => {
+      const enabled = e?.detail?.enabled;
+      if (typeof enabled === 'boolean') {
+        setPlayerSettings((prev: any) => ({
+          ...prev,
+          audioHaptics: {
+            ...prev.audioHaptics,
+            soundEffectsEnabled: enabled,
+          },
+        }));
+      }
+    };
+    window.addEventListener('player-settings-audio-sync', handleExternalAudioSync);
+    return () => window.removeEventListener('player-settings-audio-sync', handleExternalAudioSync);
+  }, []);
 
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(() => {
     return localStorage.getItem('urbanozeiro_onboardingCompleted') !== 'true';
@@ -1235,6 +1341,7 @@ export default function App() {
   const sessionDistanceRef = useRef<number>(0.0);
   const sessionMaxSpeedRef = useRef<number>(0.0);
   const lastTrackPointRef = useRef<ActivityTrackPoint | null>(null);
+  const gpsFilterRef = useRef<GpsKalmanFilter>(new GpsKalmanFilter());
 
   // Segment Engine Refs
   const segmentAttemptRef = useRef<SegmentAttempt | null>(null);
@@ -1323,13 +1430,23 @@ export default function App() {
 
         const initPos = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
         if (initPos && initPos.coords) {
-          const { latitude, longitude } = initPos.coords;
+          const { latitude, longitude, speed, accuracy } = initPos.coords;
           if (typeof latitude === 'number' && !isNaN(latitude) && typeof longitude === 'number' && !isNaN(longitude)) {
-            const newCoords: [number, number] = [latitude, longitude];
-            setPlayerLocation({ latitude, longitude });
-            setUserCoords(newCoords);
-            setIsGpsActive(true);
-            prevCoordsRef.current = newCoords;
+            const initRes = gpsFilterRef.current.process({
+              rawLat: latitude,
+              rawLng: longitude,
+              accuracyMeters: accuracy,
+              rawSpeedMs: speed,
+              timestampMs: Date.now(),
+              lastTrackPoint: lastTrackPointRef.current,
+            });
+            if (initRes.acceptedForPosition) {
+              const newCoords: [number, number] = [initRes.latitude, initRes.longitude];
+              setPlayerLocation({ latitude: initRes.latitude, longitude: initRes.longitude });
+              setUserCoords(newCoords);
+              setIsGpsActive(true);
+              prevCoordsRef.current = newCoords;
+            }
           }
         }
       } catch (err: any) {
@@ -1339,7 +1456,7 @@ export default function App() {
       try {
         TelemetryService.logEvent({ eventName: 'gps_permission_granted', category: 'GPS' });
         watchIdStr = await Geolocation.watchPosition(
-          { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
           (pos, err) => {
             if (err) {
               setIsGpsActive(false);
@@ -1356,76 +1473,39 @@ export default function App() {
           !isNaN(pos.coords.longitude) &&
           isFinite(pos.coords.longitude)
         ) {
-          const { latitude, longitude, speed, altitude, accuracy } = pos.coords;
+          const { latitude: rawLat, longitude: rawLng, speed, altitude, accuracy } = pos.coords;
+          const now = Date.now();
+          const lastPt = lastTrackPointRef.current;
+
+          const filterRes = gpsFilterRef.current.process({
+            rawLat,
+            rawLng,
+            accuracyMeters: accuracy,
+            rawSpeedMs: speed,
+            timestampMs: now,
+            lastTrackPoint: lastPt,
+          });
+
+          // Reject coarse network/Wi-Fi jumps and multipath spikes completely
+          if (!filterRes.acceptedForPosition) {
+            return;
+          }
+
+          const latitude = filterRes.latitude;
+          const longitude = filterRes.longitude;
+          const currentSpeed = filterRes.speedKmH;
           const newCoords: [number, number] = [latitude, longitude];
 
-          // 1. Update player location for Avatar Marker (independent of camera)
+          // 1. Update player location with filtered/smoothed street coordinates
           setPlayerLocation({ latitude, longitude });
           setUserCoords(newCoords);
           setIsGpsActive(true);
 
-          // 2. Resolve speed in km/h
-          let currentSpeed = 0;
-          if (speed !== null && typeof speed === 'number' && !isNaN(speed) && speed >= 0) {
-            currentSpeed = Math.round(speed * 3.6 * 10) / 10;
-          }
-
-          // 3. If skating session is active and NOT paused, record real GPS point in sequence
+          // 2. If skating session is active and NOT paused, record validated GPS track point
           if (isSessionActiveRef.current && !isSessionPausedRef.current) {
-            const now = Date.now();
-            const lastPt = lastTrackPointRef.current;
+            const deltaKm = filterRes.deltaFromLastTrackKm;
 
-            let deltaKm = 0;
-            if (lastPt) {
-              deltaKm = calculateDistanceKm(
-                lastPt.latitude,
-                lastPt.longitude,
-                latitude,
-                longitude
-              );
-            }
-
-            // If GPS speed was 0/null, estimate speed from delta time and delta distance
-            if (currentSpeed === 0 && lastPt && deltaKm > 0.002) {
-              const timeSec = (now - lastPt.timestamp) / 1000;
-              if (timeSec > 0) {
-                const estSpeed = deltaKm / (timeSec / 3600);
-                if (estSpeed > 0 && estSpeed < 80) {
-                  currentSpeed = Math.round(estSpeed * 10) / 10;
-                }
-              }
-            }
-
-            // Cap impossible spikes caused by GPS noise (> 90 km/h)
-            if (currentSpeed > 90) {
-              currentSpeed = 0;
-            }
-
-            // GPS VALIDATION LOGIC
-            let isValid = false;
-            
-            if (accuracy && accuracy > 100) {
-              // Ignore points with very poor accuracy (> 100m)
-              isValid = false;
-            } else if (!lastPt) {
-              isValid = true; // First point is always accepted if accuracy is fine
-            } else {
-              const timeDeltaHours = (now - lastPt.timestamp) / 3600000;
-              const calculatedSpeedKmH = timeDeltaHours > 0 ? deltaKm / timeDeltaHours : 0;
-              
-              // Skip if moved less than 2 meters (noise)
-              if (deltaKm < 0.002) {
-                isValid = false; 
-              } 
-              // Skip if the calculated speed is physically impossible for a skater (e.g. > 120 km/h)
-              else if (calculatedSpeedKmH > 120) {
-                isValid = false;
-              } else {
-                isValid = true;
-              }
-            }
-
-            if (isValid) {
+            if (filterRes.acceptedForTrack) {
               const newPoint: ActivityTrackPoint = {
                 latitude,
                 longitude,
@@ -1437,7 +1517,7 @@ export default function App() {
 
               lastTrackPointRef.current = newPoint;
 
-              if (lastPt) {
+              if (lastPt && deltaKm > 0) {
                 const newTotalDistance = sessionDistanceRef.current + deltaKm;
                 setSessionDistanceKm(Math.round(newTotalDistance * 1000) / 1000);
               }
@@ -1445,6 +1525,34 @@ export default function App() {
               setSessionCurrentSpeedKmH(currentSpeed);
               setSessionMaxSpeedKmH((prevMax) => Math.max(prevMax, currentSpeed));
               setActivityTrack((prevTrack) => [...prevTrack, newPoint]);
+
+              // If GPS dropped out across a street corner (> 48m & > 6s gap), bridge via street routing
+              if (lastPt && deltaKm * 1000 >= 48 && now - lastPt.timestamp > 6000) {
+                const sessIdSnapshot = currentSessionIdRef.current;
+                const fromTs = lastPt.timestamp;
+                const toTs = newPoint.timestamp;
+                fetchStreetBridgePoints(lastPt, newPoint).then((bridgePts) => {
+                  if (
+                    !bridgePts ||
+                    bridgePts.length === 0 ||
+                    currentSessionIdRef.current !== sessIdSnapshot
+                  ) {
+                    return;
+                  }
+                  setActivityTrack((prev) => {
+                    const idxFrom = prev.findIndex((p) => p.timestamp === fromTs);
+                    const idxTo = prev.findIndex((p) => p.timestamp === toTs);
+                    if (idxFrom === -1 || idxTo === -1 || idxTo !== idxFrom + 1) {
+                      return prev;
+                    }
+                    return [
+                      ...prev.slice(0, idxFrom + 1),
+                      ...bridgePts,
+                      ...prev.slice(idxTo),
+                    ];
+                  });
+                });
+              }
 
               // =============================================================
               // ETAPA 3: RECONHECIMENTO DE PRESENÇA DO JOGADOR DENTRO DA ZONA
@@ -1506,6 +1614,7 @@ export default function App() {
                       if (!promptedZonesRef.current.has(z.id)) {
                         promptedZonesRef.current.add(z.id);
                         triggerZoneVibration();
+                        SoundService.play('zone_enter');
                         setPendingZonePrompt(z);
                       }
                     } else if (isControlled) {
@@ -1881,11 +1990,14 @@ export default function App() {
 
     // Regra de Energia 1.0: Bloqueia início de NOVA sessão se energia estiver zerada
     if ((userEnergy?.current ?? 100) <= 0) {
+      SoundService.play('ui_error');
       showToast('⚠️ Você está sem Energia! Recarregue para iniciar uma nova sessão.', 4500);
       setIsOutOfEnergyTrigger(true);
       setIsEnergyModalOpen(true);
       return;
     }
+
+    SoundService.play('session_start');
 
     hasAlertedZeroEnergyInSessionRef.current = false;
     sessionStartEnergyRef.current = userEnergy?.current ?? 100;
@@ -2025,6 +2137,7 @@ export default function App() {
   // Pause Skating Activity Session
   const handlePauseSession = () => {
     if (sessionStatusRef.current !== 'ACTIVE') return;
+    SoundService.play('session_pause');
     setSessionStatus('PAUSED');
     TelemetryService.logEvent({ eventName: 'activity_paused', category: 'ACTIVITY' });
     isSessionPausedRef.current = true;
@@ -2042,6 +2155,7 @@ export default function App() {
   const handleResumeSession = () => {
     if (sessionStatusRef.current !== 'PAUSED') return;
 
+    SoundService.play('session_resume');
     // Regra definitiva Energia 1.0: Sessão em andamento pode ser retomada mesmo com Energy em 0%
     setSessionStatus('ACTIVE');
     isSessionPausedRef.current = false;
@@ -2059,6 +2173,7 @@ export default function App() {
   const handleEndSession = () => {
     if (sessionStatusRef.current === 'IDLE' || sessionStatusRef.current === 'COMPLETED') return;
 
+    SoundService.play('session_finish');
     setSessionStatus('COMPLETED');
     TelemetryService.logEvent({ eventName: 'activity_finished', category: 'ACTIVITY', details: { distance: sessionDistanceKm } });
     isSessionActiveRef.current = false;
@@ -2454,6 +2569,7 @@ export default function App() {
     captureAttemptsRef.current.set(targetZone.id, newAttempt);
     syncConquestProgresses();
     triggerZoneVibration();
+    SoundService.play('ui_success');
     showToast(`⚔️ ZONA EM DISPUTA: ${targetZone.name}! Patine ${minRequired}m na zona.`);
   };
 
@@ -2745,6 +2861,9 @@ export default function App() {
       triggerZoneVibration();
       showToast(`🏆 ZONA CONQUISTADA: ${z.name}! Você assumiu o controle com 100% de domínio.`);
     } else {
+      SoundService.play('zone_step', {
+        intensity: Math.min(1, attempt.distanceInsideZone / Math.max(1, minRequired)),
+      });
       showToast(`[Teste Conquista] +${metersStep}m em ${z.name} (${Math.round(attempt.distanceInsideZone)}/${minRequired}m)`);
     }
   };
@@ -2878,16 +2997,43 @@ export default function App() {
 
   // Central de Notificações Handlers
   const unreadNotificationsCount = (notifications || []).filter((n) => !n.isRead).length;
+  const prevUnreadCountRef = useRef<number>(0);
+  useEffect(() => {
+    if (unreadNotificationsCount > prevUnreadCountRef.current) {
+      SoundService.play('notification');
+    }
+    prevUnreadCountRef.current = unreadNotificationsCount;
+  }, [unreadNotificationsCount]);
 
   const handleMarkNotificationAsRead = (id: string) => {
-    SocialService.markNotificationAsRead(id).catch(console.error);
-    setNotifications((prev) =>
-      prev.map((notif) => (notif.id === id ? { ...notif, isRead: true } : notif))
-    );
+    if (firebaseUid) {
+      SocialService.markNotificationAsRead(id).catch(console.error);
+    }
+    setNotifications((prev) => {
+      const next = prev.map((notif) => (notif.id === id ? { ...notif, isRead: true } : notif));
+      if (!firebaseUid && user?.id) {
+        try {
+          localStorage.setItem(`urb_local_notifs_${user.id}`, JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
   };
 
   const handleMarkAllNotificationsAsRead = () => {
-    setNotifications((prev) => prev.map((notif) => ({ ...notif, isRead: true })));
+    const unreadIds = (notifications || []).filter((n) => !n.isRead && n.id).map((n) => n.id);
+    if (firebaseUid && unreadIds.length > 0) {
+      SocialService.markAllNotificationsAsRead(firebaseUid, unreadIds).catch(console.error);
+    }
+    setNotifications((prev) => {
+      const next = prev.map((notif) => ({ ...notif, isRead: true }));
+      if (!firebaseUid && user?.id) {
+        try {
+          localStorage.setItem(`urb_local_notifs_${user.id}`, JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
     showToast('Todas as notificações foram marcadas como lidas.');
   };
 
@@ -2900,7 +3046,15 @@ export default function App() {
       isRead: false,
       timestamp: new Date().toISOString(),
     };
-    setNotifications((prev) => [newNotif, ...prev]);
+    setNotifications((prev) => {
+      const next = [newNotif, ...prev];
+      if (!firebaseUid && user?.id) {
+        try {
+          localStorage.setItem(`urb_local_notifs_${user.id}`, JSON.stringify(next.slice(0, 50)));
+        } catch {}
+      }
+      return next;
+    });
   };
 
   
@@ -2972,7 +3126,9 @@ export default function App() {
         if (clan) setSelectedClanProfile(clan);
         else ClanService.getClan(cId).then((fetchedClan: any) => { if(fetchedClan) setSelectedClanProfile(fetchedClan); });
       }
-    } else if (notification.actionType === 'open_social_hub') {
+    } else if (notification.actionType === 'open_social_hub' || notification.actionType === 'FEED_POST') {
+      setActiveSocialTab((notification.actionPayload as any)?.tab || 'feed');
+      setActiveTab('feed');
     } else if (notification.actionType === 'open_routes') {
       setActiveTab('feed');
     } else if (notification.actionType === 'open_direct_challenge') {
@@ -3063,16 +3219,16 @@ export default function App() {
   if (authState === 'UNAUTHENTICATED') {
     return (
       <AuthScreen 
-        onLoginSuccess={async () => {
+        onLoginSuccess={async (loginSession) => {
           setAuthState('LOADING');
           try {
-            const session = await AuthService.getCurrentUser();
+            const session = loginSession || (await AuthService.getCurrentUser());
             if (session && session.uid) {
               await loadUserProfileForId(session.uid, {
                 email: session.email,
                 name: session.name,
                 username: session.username,
-                avatar: session.avatar
+                avatar: session.avatar,
               });
             } else {
               setAuthState('UNAUTHENTICATED');
@@ -3202,6 +3358,7 @@ export default function App() {
                 }
               }}
               isCreatingZone={isDrawingZone}
+              isSessionActive={isSessionActive && sessionStatus === 'ACTIVE'}
               drawnPath={drawnPath}
             />
 
@@ -3781,6 +3938,10 @@ export default function App() {
           initialTab={activeSocialTab as any}
           onClose={() => setActiveTab('mapa')}
           currentUser={user}
+          notifications={notifications}
+          onMarkNotificationAsRead={handleMarkNotificationAsRead}
+          onMarkAllNotificationsAsRead={handleMarkAllNotificationsAsRead}
+          onSelectNotificationAction={handleNotificationAction}
           onRedoRoute={(activityId, metadata) => { 
              const rawTrack = metadata?.trackPreview || (metadata as any)?.track || [];
              let trackPoints: ActivityTrackPoint[] = [];
@@ -3919,6 +4080,11 @@ export default function App() {
             setSettingsInitialEditProfile(false);
           }}
           onLogout={handleLogout}
+          onDeleteAccount={handleDeleteAccount}
+          onWipeLocalData={async () => {
+            await wipeAllLocalAppStorage(true);
+            await handleLogout();
+          }}
           user={user}
           settings={playerSettings}
           onUpdateSettings={handleUpdatePlayerSettings}

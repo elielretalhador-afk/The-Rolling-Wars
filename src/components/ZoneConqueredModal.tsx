@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Trophy, Zap, Clock, Navigation, CheckCircle2, Shield, ArrowRight, X } from 'lucide-react';
 import { ConquestResultModalData } from '../types';
+import { SoundService } from '../services/soundService';
 
 interface ZoneConqueredModalProps {
   data: ConquestResultModalData | null;
@@ -13,6 +14,12 @@ export const ZoneConqueredModal: React.FC<ZoneConqueredModalProps> = ({
   onClose,
   onViewZoneDetails,
 }) => {
+  useEffect(() => {
+    if (data?.zone?.id) {
+      SoundService.play('zone_conquered');
+    }
+  }, [data?.zone?.id]);
+
   if (!data) return null;
 
   const { zone, zoneName, durationFormatted, distanceKmFormatted, xpEarned, player, clanWar, isPending } = data;

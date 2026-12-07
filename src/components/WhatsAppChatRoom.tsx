@@ -21,6 +21,7 @@ import { ChatService, ChatMessage, ChatMessageReply } from '../services/chat';
 import { SocialPlayer, UserProfile } from '../types';
 import { CHAT_WALLPAPER_PRESETS } from './chatWallpapers';
 import { ChatWallpaperModal } from './ChatWallpaperModal';
+import { SoundService } from '../services/soundService';
 
 interface WhatsAppChatRoomProps {
   chatId: string;
@@ -78,9 +79,24 @@ export const WhatsAppChatRoom: React.FC<WhatsAppChatRoomProps> = ({
   const effectiveUserId = currentUser.authId || currentUser.id || 'usr_me';
   const myName = currentUser.name || currentUser.nickname || 'Eu';
 
+  const initialLoadedRef = useRef(false);
+  const lastSeenMsgIdRef = useRef<string | null>(null);
+
   // Carrega e assina mensagens em tempo real
   useEffect(() => {
+    initialLoadedRef.current = false;
+    lastSeenMsgIdRef.current = null;
     const unsubscribe = ChatService.subscribeToMessages(chatId, (loaded) => {
+      const latest = loaded[loaded.length - 1];
+      if (initialLoadedRef.current && latest && latest.id !== lastSeenMsgIdRef.current) {
+        if (latest.senderId !== effectiveUserId) {
+          SoundService.play('chat_receive');
+        }
+      }
+      if (latest) {
+        lastSeenMsgIdRef.current = latest.id;
+      }
+      initialLoadedRef.current = true;
       setMessages([...loaded]);
     });
 
@@ -159,6 +175,7 @@ export const WhatsAppChatRoom: React.FC<WhatsAppChatRoomProps> = ({
     setShowEmojiPicker(false);
 
     try {
+      SoundService.play('chat_send');
       await ChatService.sendMessage(
         chatId,
         effectiveUserId,
@@ -170,6 +187,7 @@ export const WhatsAppChatRoom: React.FC<WhatsAppChatRoomProps> = ({
         }
       );
     } catch (e) {
+      SoundService.play('ui_error');
       console.error('Erro ao enviar mensagem:', e);
     }
   };
@@ -227,6 +245,7 @@ export const WhatsAppChatRoom: React.FC<WhatsAppChatRoomProps> = ({
       reader.onloadend = async () => {
         const base64data = reader.result as string;
         try {
+          SoundService.play('chat_send');
           await ChatService.sendMessage(
             chatId,
             effectiveUserId,
@@ -240,6 +259,7 @@ export const WhatsAppChatRoom: React.FC<WhatsAppChatRoomProps> = ({
             }
           );
         } catch (e) {
+          SoundService.play('ui_error');
           console.error('Erro ao salvar áudio:', e);
         }
       };

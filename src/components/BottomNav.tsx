@@ -1,6 +1,7 @@
 import React from 'react';
 import { Map, Navigation, Trophy, Swords, User, Activity, Users } from 'lucide-react';
 import { TabType } from '../types';
+import { SoundService } from '../services/soundService';
 
 interface BottomNavProps {
   onOpenFeed?: () => void;
@@ -22,7 +23,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab, on
       <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-[#fce803]/30 to-transparent pointer-events-none" />
 
       <div className="flex items-center justify-around max-w-lg mx-auto">
-        {tabs.map((tab) => {
+        {tabs.map((tab, idx) => {
           const isActive = activeTab === tab.id;
           const Icon = tab.icon;
 
@@ -31,6 +32,11 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab, on
               key={tab.id}
               id={`nav-tab-${tab.id}`}
               onClick={() => {
+                if (!isActive) {
+                  SoundService.play('ui_nav', { intensity: idx / 3 });
+                } else {
+                  SoundService.play('ui_tap');
+                }
                 onChangeTab(tab.id as TabType);
               }}
               className={`relative flex flex-col items-center justify-center py-1 px-2.5 min-w-[58px] transition-all duration-150 active:scale-95 cursor-pointer ${

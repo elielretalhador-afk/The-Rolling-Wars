@@ -12,7 +12,8 @@ import {
   serverTimestamp,
   orderBy,
   limit,
-  onSnapshot
+  onSnapshot,
+  writeBatch
 } from 'firebase/firestore';
 import { SocialPlayer } from '../types';
 
@@ -32,7 +33,7 @@ export const SocialService = {
     const results: SocialPlayer[] = [];
     snapshot.forEach(docSnap => {
       const data = docSnap.data();
-      if (data.uid !== currentUserId) {
+      if (data.uid !== currentUserId && !data.deleted && (data.username || data.name)) {
         results.push(this.formatUserToSocialPlayer(data));
       }
     });
@@ -61,7 +62,7 @@ export const SocialService = {
     const results: SocialPlayer[] = [];
     snapshot.forEach(docSnap => {
       const data = docSnap.data();
-      if (data.uid === currentUserId) return;
+      if (data.uid === currentUserId || data.deleted || (!data.username && !data.name)) return;
       
       const username = (data.username || '').toLowerCase();
       if (username.includes(q)) {
@@ -99,25 +100,27 @@ export const SocialService = {
   },
 
   formatUserToSocialPlayer(data: any): SocialPlayer {
-    const numHash = (data.uid || '').split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0) || 123;
-    const level = (numHash % 30) + 1;
-    const xp = level * 1000 + (numHash % 1000);
+    const uid = String(data.uid || data.id || '');
+    const shortTag = uid ? uid.replace(/[^a-zA-Z0-9]/g, '').slice(-3).toUpperCase().padStart(3, '0') : '000';
+    const level = typeof data.level === 'number' && data.level > 0 ? data.level : 1;
+    const xp = typeof data.xp === 'number' ? data.xp : 0;
+    const nickname = (data.username || data.nickname || 'patinador').toLowerCase().replace(/\s+/g, '_');
     return {
-      id: data.uid,
-      authId: data.uid,
-      name: data.username || 'Jogador',
-      nickname: (data.username || '').toLowerCase().replace(/\s+/g, '_'),
-      tag: `#${(numHash % 1000).toString().padStart(3, '0')}`,
-      avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${data.uid}`,
+      id: uid,
+      authId: uid,
+      name: data.name || data.username || 'Patinador',
+      nickname,
+      tag: `#${shortTag}`,
+      avatar: data.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${uid}`,
       level,
       xp,
       status: 'ONLINE',
-      followersCount: 0,
-      followingCount: 0,
+      followersCount: typeof data.followersCount === 'number' ? data.followersCount : 0,
+      followingCount: typeof data.followingCount === 'number' ? data.followingCount : 0,
       isFollowing: false,
-      totalKm: (numHash % 500) + 10,
-      achievementsCount: (numHash % 50) + 5,
-      zonesControlled: (numHash % 5),
+      totalKm: typeof data.totalKm === 'number' ? data.totalKm : 0,
+      achievementsCount: typeof data.achievementsCount === 'number' ? data.achievementsCount : 0,
+      zonesControlled: typeof data.zonesControlled === 'number' ? data.zonesControlled : 0,
     };
   },
 
@@ -352,7 +355,28 @@ export const SocialService = {
   },
 
   async markNotificationAsRead(notificationId: string) {
-    await setDoc(doc(db, 'notifications', notificationId), { read: true }, { merge: true });
+    if (!auth.currentUser || !notificationId) return;
+    try {
+      await setDoc(doc(db, 'notifications', notificationId), { read: true }, { merge: true });
+    } catch (error) {
+      logFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
+    }
+  },
+
+  async markAllNotificationsAsRead(userId: string, notificationIds: string[]) {
+    if (!auth.currentUser || auth.currentUser.uid !== userId || notificationIds.length === 0) return;
+    try {
+      for (let i = 0; i < notificationIds.length; i += 400) {
+        const chunk = notificationIds.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => {
+          batch.update(doc(db, 'notifications', id), { read: true });
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      logFirestoreError(error, OperationType.UPDATE, 'notifications');
+    }
   },
 
   /**

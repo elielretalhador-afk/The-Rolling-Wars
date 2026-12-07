@@ -5,6 +5,7 @@ import { DirectChallengesHub } from './DirectChallengesHub';
 import { EventsHub } from './EventsHub';
 import { SegmentsHub } from './SegmentsHub';
 import { MissionsHub } from './MissionsHub';
+import { SoundService } from '../services/soundService';
 
 interface DesafiosViewProps {
   challenges?: Challenge[];
@@ -78,7 +79,10 @@ export const DesafiosView: React.FC<DesafiosViewProps> = ({
           <button
             type="button"
             id="btn-close-desafios-view"
-            onClick={onClose}
+            onClick={() => {
+              SoundService.play('ui_modal_close');
+              onClose();
+            }}
             aria-label="Sair da aba de desafios"
             title="Sair dos desafios"
             className="shrink-0 w-9 h-9 rounded-full bg-white/[0.06] hover:bg-white/15 border border-white/15 hover:border-yellow-400/50 text-slate-300 hover:text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer"
@@ -95,7 +99,7 @@ export const DesafiosView: React.FC<DesafiosViewProps> = ({
                 <button
           id="tab-toggle-desafios-segmentos"
           type="button"
-          onClick={() => setActiveMainTab('segmentos')}
+          onClick={() => { SoundService.play('ui_tap'); setActiveMainTab('segmentos'); }}
           className={`py-2.5 px-2 rounded-xl text-xs font-bold uppercase font-mono-stat tracking-wider transition-all flex items-center justify-center gap-1.5 relative cursor-pointer ${
             activeMainTab === 'segmentos'
               ? 'bg-indigo-400 text-black font-black shadow-[0_0_15px_rgba(99,102,241,0.4)]'
@@ -109,7 +113,7 @@ export const DesafiosView: React.FC<DesafiosViewProps> = ({
         <button
           id="tab-toggle-desafios-diretos"
           type="button"
-          onClick={() => setActiveMainTab('diretos')}
+          onClick={() => { SoundService.play('ui_tap'); setActiveMainTab('diretos'); }}
           className={`py-2.5 px-2 rounded-xl text-xs font-bold uppercase font-mono-stat tracking-wider transition-all flex items-center justify-center gap-1.5 relative cursor-pointer ${
             activeMainTab === 'diretos'
               ? 'bg-yellow-400 text-black font-black shadow-[0_0_15px_rgba(252,232,3,0.4)]'
@@ -134,7 +138,7 @@ export const DesafiosView: React.FC<DesafiosViewProps> = ({
         <button
           id="tab-toggle-desafios-eventos"
           type="button"
-          onClick={() => setActiveMainTab('eventos')}
+          onClick={() => { SoundService.play('ui_tap'); setActiveMainTab('eventos'); }}
           className={`py-2.5 px-2 rounded-xl text-xs font-bold uppercase font-mono-stat tracking-wider transition-all flex items-center justify-center gap-1.5 relative cursor-pointer ${
             activeMainTab === 'eventos'
               ? 'bg-amber-400 text-black font-black shadow-[0_0_15px_rgba(251,191,36,0.4)]'

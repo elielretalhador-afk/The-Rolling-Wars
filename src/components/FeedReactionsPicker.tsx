@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { SocialReactionType } from '../types';
+import { SoundService } from '../services/soundService';
 
 export interface ReactionConfig {
   type: SocialReactionType;
@@ -105,6 +106,7 @@ export const FeedReactionsPicker: React.FC<FeedReactionsPickerProps> = ({
                   whileTap={{ scale: 0.95 }}
                   transition={{ type: 'spring', stiffness: 400, damping: 15 }}
                   onClick={() => {
+                    SoundService.play('social_react');
                     onSelectReaction(item.type);
                     onClose();
                   }}

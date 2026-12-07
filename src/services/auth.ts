@@ -8,10 +8,12 @@ import {
   createUserWithEmailAndPassword, 
   updateProfile,
   sendPasswordResetEmail,
-  signInWithCredential
+  signInWithCredential,
+  deleteUser
 } from 'firebase/auth';
-import { collection, doc, setDoc, getDocs, getDoc, query, where } from 'firebase/firestore';
+import { collection, doc, setDoc, getDocs, getDoc, query, where, deleteDoc } from 'firebase/firestore';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
+import { wipeAllLocalAppStorage } from '../utils/cleanReleaseReset';
 
 // ==========================================
 // SERVIÇO DE AUTENTICAÇÃO E IDENTIDADE
@@ -26,6 +28,7 @@ export interface AuthUser {
   phone?: string;
   accountVerified: boolean;
   authProvider: 'local' | 'google' | 'firebase';
+  isNewUser?: boolean;
 }
 
 const AUTH_TOKEN_KEY = 'urbanozeiro_auth_token';
@@ -205,7 +208,7 @@ export const AuthService = {
         avatar: foundAccount?.avatar || fbUser.photoURL,
         email: fbUser.email || emailToUse,
         accountVerified: true,
-        authProvider: 'firebase'
+        authProvider: 'firebase',
       };
 
       localStorage.setItem(AUTH_TOKEN_KEY, JSON.stringify(sessionUser));
@@ -229,14 +232,21 @@ export const AuthService = {
           throw err;
         }
 
+        const resolvedUid = foundAccount.uid || foundAccount.id;
+        // Garante que contas antigas salvas só localmente também fiquem persistidas no Firestore (sem campos bloqueados pelas rules)
+        if (resolvedUid && String(resolvedUid).startsWith('usr_')) {
+          const { level: _l, coins: _c, xp: _x, ...safeAccount } = foundAccount;
+          setDoc(doc(db, 'users', resolvedUid), safeAccount, { merge: true }).catch(() => {});
+        }
+
         const sessionUser: AuthUser = {
-          uid: foundAccount.uid || foundAccount.id,
+          uid: resolvedUid,
           username: foundAccount.username || resolvedUsername,
           name: foundAccount.name || foundAccount.username,
           avatar: foundAccount.avatar,
           email: foundAccount.email || emailToUse,
           accountVerified: true,
-          authProvider: 'local'
+          authProvider: 'local',
         };
 
         localStorage.setItem(AUTH_TOKEN_KEY, JSON.stringify(sessionUser));
@@ -245,8 +255,8 @@ export const AuthService = {
     }
 
     if (operationNotAllowed) {
-      const err = new Error("O provedor E-mail/Senha precisa ser ativado no Firebase ou utilize 'Continuar com Google'.");
-      (err as any).code = 'auth/operation-not-allowed';
+      const err = new Error("Conta não encontrada com este usuário ou e-mail. Se você entrou antes pelo Google, clique em 'Continuar com Google'; se é novo, clique em 'Criar nova conta'.");
+      (err as any).code = 'auth/user-not-found';
       throw err;
     }
 
@@ -255,32 +265,22 @@ export const AuthService = {
     throw errNotFound;
   },
 
-  async register(username: string, email: string, password: string): Promise<AuthUser> {
+  async checkRegistrationAvailability(username: string, email: string): Promise<{ cleanUsername: string; cleanEmail: string }> {
     const cleanUsername = username.trim();
     const cleanEmail = email.trim().toLowerCase();
 
-    // 0. Validar nome de usuário
     if (cleanUsername.includes(' ') || cleanUsername.includes('@') || cleanUsername.length < 3) {
       const err = new Error("Nome de usuário inválido. Deve ter pelo menos 3 caracteres e não conter espaços ou @.");
       (err as any).code = 'auth/invalid-username';
       throw err;
     }
 
-    // Validar e-mail básico
     if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
       const err = new Error("Formato de e-mail inválido.");
       (err as any).code = 'auth/invalid-email';
       throw err;
     }
 
-    // Validar senha
-    if (password.length < 6) {
-      const err = new Error("A senha deve ter pelo menos 6 caracteres.");
-      (err as any).code = 'auth/weak-password';
-      throw err;
-    }
-    
-    // 1. Verificar se o nome de usuário já está em uso no Firestore
     try {
       const q1 = query(collection(db, 'users'), where('username_lowercase', '==', cleanUsername.toLowerCase()));
       const snap1 = await getDocs(q1);
@@ -293,7 +293,6 @@ export const AuthService = {
       if (e.code === 'auth/username-already-in-use') throw e;
     }
 
-    // Verificar no cache de contas locais
     const localAccounts = getLocalAccounts();
     if (localAccounts[cleanUsername.toLowerCase()]) {
       const err = new Error("Este nome de usuário já está em uso.");
@@ -301,7 +300,6 @@ export const AuthService = {
       throw err;
     }
 
-    // Verificar se o e-mail já existe
     try {
       const qEmail = query(collection(db, 'users'), where('email', '==', cleanEmail));
       const snapEmail = await getDocs(qEmail);
@@ -320,6 +318,22 @@ export const AuthService = {
       throw err;
     }
 
+    return { cleanUsername, cleanEmail };
+  },
+
+  async register(
+    username: string,
+    email: string,
+    password: string
+  ): Promise<AuthUser> {
+    if (password.length < 6) {
+      const err = new Error("A senha deve ter pelo menos 6 caracteres.");
+      (err as any).code = 'auth/weak-password';
+      throw err;
+    }
+
+    const { cleanUsername, cleanEmail } = await this.checkRegistrationAvailability(username, email);
+
     let fbUser: any = null;
     let useLocalProvider = false;
 
@@ -329,7 +343,7 @@ export const AuthService = {
       fbUser = userCredential.user;
     } catch (err: any) {
       if (err.code === 'auth/operation-not-allowed') {
-        // Firebase Console não habilitou provedor de senha -> Ativar Motor de Contas de Jogador nativo
+        // Firebase Console não habilitou provedor de senha -> Motor de Contas de Jogador persistido no Firestore
         useLocalProvider = true;
       } else if (err.code === 'auth/email-already-in-use') {
         const errExist = new Error("Este e-mail já está cadastrado.");
@@ -342,16 +356,17 @@ export const AuthService = {
 
     const uniqueAvatar = `https://api.dicebear.com/7.x/bottts/svg?seed=${cleanUsername}`;
     const startingBio = 'Patinador urbano explorando a cidade e conquistando zonas!';
+    const salt = Math.random().toString(36).substring(2, 10);
+    const passwordHash = await hashPassword(password, salt);
 
     if (!useLocalProvider && fbUser) {
-      // Atualizar displayName no Firebase Auth
       try {
         await updateProfile(fbUser, { displayName: cleanUsername });
       } catch (e) {
         console.warn('Could not updateProfile in Firebase Auth', e);
       }
 
-      // Salvar registro de usuário único e isolado no Firestore
+      // Salvar registro de usuário no Firestore respeitando estritamente firestore.rules (sem campos de servidor como level/coins/xp)
       const newUserData = {
         uid: fbUser.uid,
         id: fbUser.uid,
@@ -359,11 +374,11 @@ export const AuthService = {
         username_lowercase: cleanUsername.toLowerCase(),
         name: cleanUsername,
         email: cleanEmail,
+        passwordHash,
+        salt,
         avatar: uniqueAvatar,
         bio: startingBio,
-        level: 1,
         totalKm: 0,
-        coins: 100,
         createdAt: new Date().toISOString(),
         authProvider: 'firebase'
       };
@@ -383,16 +398,15 @@ export const AuthService = {
         avatar: uniqueAvatar,
         email: cleanEmail,
         accountVerified: true,
-        authProvider: 'firebase'
+        authProvider: 'firebase',
+        isNewUser: true,
       };
       
       localStorage.setItem(AUTH_TOKEN_KEY, JSON.stringify(sessionUser));
       return sessionUser;
     }
 
-    // 3. Fallback inteligente quando Email/Password está desativado no Firebase
-    const salt = Math.random().toString(36).substring(2, 10);
-    const passwordHash = await hashPassword(password, salt);
+    // 3. Motor de Contas de Jogador persistido no Firestore (sem campos protegidos pelo servidor)
     const playerId = 'usr_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 7);
 
     const localUserData = {
@@ -406,21 +420,17 @@ export const AuthService = {
       salt,
       avatar: uniqueAvatar,
       bio: startingBio,
-      level: 1,
       totalKm: 0,
-      coins: 100,
       createdAt: new Date().toISOString(),
       authProvider: 'local'
     };
 
-    // Salvar no Firestore com permissão usr_
     try {
-      await setDoc(doc(db, 'users', playerId), localUserData);
+      await setDoc(doc(db, 'users', playerId), localUserData, { merge: true });
     } catch (e) {
-      console.warn('Aviso: Firestore offline ou regras pendentes, salvo localmente:', e);
+      console.warn('Aviso: erro ao sincronizar nova conta no Firestore:', e);
     }
 
-    // Salvar no armazenamento local de contas
     saveLocalAccount(localUserData);
 
     const sessionUser: AuthUser = {
@@ -430,7 +440,8 @@ export const AuthService = {
       avatar: uniqueAvatar,
       email: cleanEmail,
       accountVerified: true,
-      authProvider: 'local'
+      authProvider: 'local',
+      isNewUser: true,
     };
 
     localStorage.setItem(AUTH_TOKEN_KEY, JSON.stringify(sessionUser));
@@ -442,6 +453,99 @@ export const AuthService = {
     localStorage.removeItem('urbanozeiro_user');
     try { await signOut(auth); } catch(e) {}
     try { await FirebaseAuthentication.signOut(); } catch(e) {}
+  },
+
+  async deleteCurrentAccount(currentUserId?: string): Promise<void> {
+    const fbUser = auth.currentUser;
+    const uid = fbUser?.uid || currentUserId;
+
+    if (uid && fbUser) {
+      // 1. Apaga publicações do próprio usuário permitidas pelas firestore.rules
+      try {
+        const postsSnap = await getDocs(query(collection(db, 'posts'), where('playerId', '==', uid)));
+        await Promise.all(postsSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+      } catch {}
+
+      // 2. Apaga vínculos sociais do próprio usuário
+      try {
+        const followersSnap = await getDocs(query(collection(db, 'followers'), where('followerId', '==', uid)));
+        await Promise.all(followersSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+      } catch {}
+
+      try {
+        const friendsSnap = await getDocs(query(collection(db, 'friends'), where('participants', 'array-contains', uid)));
+        await Promise.all(friendsSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+      } catch {}
+
+      try {
+        const reqSnap = await getDocs(query(collection(db, 'friendRequests'), where('receiverId', '==', uid)));
+        await Promise.all(reqSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+      } catch {}
+
+      try {
+        const notifSnap = await getDocs(query(collection(db, 'notifications'), where('recipientId', '==', uid)));
+        await Promise.all(notifSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+      } catch {}
+
+      try {
+        const clansSnap = await getDocs(query(collection(db, 'clans'), where('leaderId', '==', uid)));
+        await Promise.all(
+          clansSnap.docs
+            .filter((d) => (d.data().memberCount || 1) <= 1)
+            .map((d) => deleteDoc(d.ref).catch(() => {}))
+        );
+      } catch {}
+
+      // 3. Limpa identificadores do perfil no Firestore para permitir novo cadastro do 0
+      try {
+        await setDoc(
+          doc(db, 'users', uid),
+          {
+            username: '',
+            username_lowercase: '',
+            email: '',
+            name: 'Conta Removida',
+            avatar: '',
+            bio: '',
+            deleted: true,
+          },
+          { merge: true }
+        );
+      } catch {}
+
+      // 4. Exclui o usuário no Firebase Authentication
+      try {
+        await deleteUser(fbUser);
+      } catch (err: any) {
+        if (err?.code === 'auth/requires-recent-login') {
+          const reauthErr = new Error('Por segurança, saia e entre novamente antes de excluir definitivamente esta conta.');
+          (reauthErr as any).code = 'auth/requires-recent-login';
+          throw reauthErr;
+        }
+        throw err;
+      }
+    } else if (uid && String(uid).startsWith('usr_')) {
+      try {
+        await setDoc(
+          doc(db, 'users', uid),
+          {
+            username: '',
+            username_lowercase: '',
+            email: '',
+            name: 'Conta Removida',
+            avatar: '',
+            bio: '',
+            deleted: true,
+          },
+          { merge: true }
+        );
+      } catch {}
+    }
+
+    // 5. Remove todos os dados locais, cache, publicações offline e sessões
+    await wipeAllLocalAppStorage(true);
+    try { await signOut(auth); } catch {}
+    try { await FirebaseAuthentication.signOut(); } catch {}
   },
 
   async loginWithGoogle(): Promise<AuthUser> {
@@ -467,7 +571,7 @@ export const AuthService = {
       console.warn('Erro ao consultar documento de usuário:', e);
     }
     
-    const email = fbUser.email || '';
+    const email = (fbUser.email || '').toLowerCase();
     const displayName = fbUser.displayName || 'Patinador Google';
     // Se a conta Google tiver foto, usa a foto dela; se não tiver, gera um avatar único pelo UID
     const photoURL = fbUser.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${fbUser.uid}`;
@@ -476,25 +580,24 @@ export const AuthService = {
     let bio = 'Patinador urbano explorando a cidade e conquistando zonas!';
     let avatar = photoURL;
     let name = displayName;
+    let isNewUser = false;
 
-    if (userDocSnap && userDocSnap.exists()) {
+    if (userDocSnap && userDocSnap.exists() && !userDocSnap.data()?.deleted) {
       const existingData = userDocSnap.data();
       username = existingData.username || displayName.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
       bio = existingData.bio !== undefined ? existingData.bio : bio;
-      // Se o usuário tem avatar personalizado no Firestore, preserva; se não, usa a foto do Google
       avatar = existingData.avatar || photoURL;
       name = existingData.name || displayName;
 
-      // Se no Firestore ainda faltavam foto ou nome, atualiza de forma não-destrutiva
-      if (!existingData.avatar && photoURL) {
-        setDoc(userDocRef, { avatar: photoURL, name: displayName, email }, { merge: true }).catch(() => {});
+      if ((!existingData.avatar && photoURL) || (!existingData.email && email)) {
+        setDoc(userDocRef, { avatar: avatar, name: name, email }, { merge: true }).catch(() => {});
       }
     } else {
-      // Novo jogador entrando com Google pela primeira vez!
-      // Gera apelido limpo e único sem espaços
+      isNewUser = true;
       const baseClean = displayName.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '') || (email ? email.split('@')[0] : 'jogador');
       username = baseClean.length >= 3 ? baseClean : `player_${fbUser.uid.slice(0, 5)}`;
-      
+
+      // Sem campos protegidos pelas rules (level, coins, xp) para garantir gravação no Firestore
       const newGoogleUserData = {
         uid: fbUser.uid,
         id: fbUser.uid,
@@ -504,9 +607,8 @@ export const AuthService = {
         email: email,
         avatar: photoURL,
         bio: bio,
-        level: 1,
         totalKm: 0,
-        coins: 100,
+        deleted: false,
         createdAt: new Date().toISOString(),
         authProvider: 'google'
       };
@@ -527,7 +629,8 @@ export const AuthService = {
       avatar: avatar,
       email: email || undefined,
       accountVerified: true,
-      authProvider: 'google'
+      authProvider: 'google',
+      isNewUser,
     };
         
     localStorage.setItem(AUTH_TOKEN_KEY, JSON.stringify(sessionUser));

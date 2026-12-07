@@ -1,9 +1,9 @@
-import { Swords, Settings, Zap } from 'lucide-react';
-import React, { useState, useEffect } from 'react';
-import { AuthService } from '../services/auth';
+import React, { useState } from 'react';
+import { AuthService, AuthUser } from '../services/auth';
+import { SoundService } from '../services/soundService';
 
 interface AuthScreenProps {
-  onLoginSuccess: () => void;
+  onLoginSuccess: (session?: AuthUser) => void;
 }
 
 type AuthMode = 'login' | 'register' | 'forgot';
@@ -35,8 +35,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
         if (!password) {
           throw new Error("Informe sua senha.");
         }
-        await AuthService.login(loginIdentifier, password);
-        onLoginSuccess();
+        const session = await AuthService.login(loginIdentifier, password);
+        SoundService.play('ui_success');
+        onLoginSuccess(session);
       } else if (mode === 'register') {
         if (!email.trim()) {
           throw new Error("Informe seu e-mail.");
@@ -50,18 +51,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
         if (password !== confirmPassword) {
           throw new Error("As senhas não coincidem.");
         }
-        await AuthService.register(username, email, password);
-        onLoginSuccess();
+        const session = await AuthService.register(username, email, password);
+        SoundService.play('ui_success');
+        onLoginSuccess(session);
       } else if (mode === 'forgot') {
         if (!email.trim()) {
           throw new Error("Informe seu e-mail para recuperação.");
         }
         await AuthService.requestPasswordReset(email);
+        SoundService.play('ui_success');
         setSuccessMsg('E-mail de redefinição enviado! Verifique sua caixa de entrada.');
       }
     } catch (err: any) {
+      SoundService.play('ui_error');
       if (err.code === 'auth/invalid-credential' || err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password') {
-        setError('Nome de usuário, e-mail ou senha incorretos.');
+        setError(err.message || 'Nome de usuário, e-mail ou senha incorretos.');
       } else if (err.code === 'auth/use-google-signin') {
         setError(err.message || "Esta conta foi criada com o Google. Clique abaixo em 'Continuar com Google'.");
       } else if (err.code === 'auth/email-already-in-use') {
@@ -79,7 +83,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
       } else if (err.code === 'auth/invalid-email') {
         setError('Formato de e-mail inválido.');
       } else if (err.code === 'auth/operation-not-allowed') {
-        setError('O provedor de e-mail/senha no Firebase está desativado. Utilize "Continuar com Google" ou crie sua conta de jogador.');
+        setError('Use "Continuar com Google" ou crie uma nova conta de jogador abaixo.');
       } else {
         setError(err.message || 'Falha na autenticação.');
       }
@@ -94,9 +98,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
     try {
       const user = await AuthService.loginWithGoogle();
       if (user) {
-        onLoginSuccess();
+        SoundService.play('ui_success');
+        onLoginSuccess(user);
       }
     } catch (err: any) {
+      SoundService.play('ui_error');
       setError(err.message || 'Falha na autenticação Google.');
     } finally {
       setIsLoading(false);
@@ -263,13 +269,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
           <button
             type="submit"
             disabled={isLoading}
-            className="w-full mt-4 bg-gradient-to-r from-[#fce803] to-[#eab308] text-black font-black font-display uppercase tracking-widest text-sm py-4 rounded-xl hover:brightness-110 active:scale-95 transition-all shadow-[0_0_20px_rgba(252,232,3,0.15)] disabled:opacity-50 flex items-center justify-center"
+            className="w-full mt-4 bg-gradient-to-r from-[#fce803] to-[#eab308] text-black font-black font-display uppercase tracking-widest text-sm py-4 rounded-xl hover:brightness-110 active:scale-95 transition-all shadow-[0_0_20px_rgba(252,232,3,0.15)] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
           >
             {isLoading ? (
               <div className="w-5 h-5 rounded-full border-2 border-black/20 border-t-black animate-spin" />
+            ) : mode === 'login' ? (
+              'ENTRAR'
+            ) : mode === 'register' ? (
+              'CRIAR CONTA'
             ) : (
-              mode === 'login' ? 'ENTRAR' :
-              mode === 'register' ? 'CRIAR CONTA' :
               'ENVIAR LINK DE RECUPERAÇÃO'
             )}
           </button>
@@ -304,7 +312,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
           {mode !== 'login' && (
             <button
               type="button"
-              onClick={() => { setMode('login'); setError(''); setSuccessMsg(''); }}
+              onClick={() => { SoundService.play('ui_tap'); setMode('login'); setError(''); setSuccessMsg(''); }}
               className="text-xs font-medium text-slate-400 hover:text-[#fce803] transition-colors underline underline-offset-4"
             >
               Voltar para o Login
@@ -315,7 +323,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
             <>
               <button
                 type="button"
-                onClick={() => { setMode('forgot'); setError(''); setSuccessMsg(''); }}
+                onClick={() => { SoundService.play('ui_tap'); setMode('forgot'); setError(''); setSuccessMsg(''); }}
                 className="text-[10px] font-bold text-slate-500 hover:text-[#fce803] transition-colors"
               >
                 ESQUECI MINHA SENHA
@@ -323,7 +331,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
 
               <button
                 type="button"
-                onClick={() => { setMode('register'); setError(''); setSuccessMsg(''); }}
+                onClick={() => { SoundService.play('ui_tap'); setMode('register'); setError(''); setSuccessMsg(''); }}
                 className="text-xs font-medium text-slate-400 hover:text-[#fce803] transition-colors underline underline-offset-4 mt-2"
               >
                 Ainda não possui uma conta? Criar nova conta

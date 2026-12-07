@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { auth } from '../lib/firebase';
+import { SoundService } from '../services/soundService';
 import {
   X,
   Settings,
@@ -46,6 +47,8 @@ interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLogout: () => void;
+  onDeleteAccount?: () => Promise<void>;
+  onWipeLocalData?: () => Promise<void>;
   user: UserProfile;
   settings: PlayerSettings;
   onUpdateSettings: (newSettings: PlayerSettings) => void;
@@ -71,6 +74,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
   onLogout,
+  onDeleteAccount,
+  onWipeLocalData,
   user,
   settings,
   onUpdateSettings,
@@ -84,10 +89,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>('CONTA');
   const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
   // Obtém o e-mail real cadastrado na conta (via Firebase Auth, perfil do usuário, sessão local ou configurações)
   const registeredEmail = (() => {
-    if (user.email && user.email !== 'lucas.rocha@therollingwars.com') return user.email;
+    if (user.email) return user.email;
     if (auth.currentUser?.email) return auth.currentUser.email;
     try {
       const savedAuth = localStorage.getItem('urbanozeiro_auth_token');
@@ -96,7 +103,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (parsed.email) return parsed.email;
       }
     } catch (e) {}
-    if (settings.account.email && settings.account.email !== 'lucas.rocha@therollingwars.com') {
+    if (settings.account.email) {
       return settings.account.email;
     }
     return 'Não informado';
@@ -659,7 +666,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Gerenciamento de Sessão */}
-              <div className="p-4 rounded-2xl bg-[#0a0a0a] border border-white/10 space-y-2">
+              <div className="p-4 rounded-2xl bg-[#0a0a0a] border border-white/10 space-y-2.5">
                 <h4 className="text-xs font-black uppercase text-slate-300 tracking-wider font-mono-stat">
                   SESSÃO & ACESSO
                 </h4>
@@ -674,6 +681,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <LogOut className="w-3.5 h-3.5" />
                   Encerrar Sessão no Dispositivo
                 </button>
+
+                {onWipeLocalData && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onWipeLocalData();
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-bold font-mono-stat uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Limpar Cache Local e Desvincular Aparelho
+                  </button>
+                )}
+
+                {onDeleteAccount && (
+                  <div className="pt-2 border-t border-white/10 space-y-2">
+                    {!confirmDeleteStep ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteStep(true)}
+                        className="w-full py-2.5 rounded-xl bg-rose-950/50 hover:bg-rose-900/50 border border-rose-500/40 text-rose-300 text-xs font-bold font-mono-stat uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Excluir Minha Conta e Dados
+                      </button>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/50 space-y-2.5">
+                        <p className="text-[11px] text-rose-200 font-medium leading-relaxed">
+                          Isso removerá sua conta, suas publicações e vínculos deste dispositivo para começar do zero. Deseja continuar?
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isDeletingAccount}
+                            onClick={() => setConfirmDeleteStep(false)}
+                            className="flex-1 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-[11px] font-bold font-mono-stat uppercase cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeletingAccount}
+                            onClick={async () => {
+                              setIsDeletingAccount(true);
+                              try {
+                                await onDeleteAccount();
+                                setConfirmDeleteStep(false);
+                              } catch (err: any) {
+                                triggerFeedback(err?.message || 'Erro ao excluir conta.');
+                              } finally {
+                                setIsDeletingAccount(false);
+                              }
+                            }}
+                            className="flex-1 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black font-mono-stat uppercase cursor-pointer disabled:opacity-50"
+                          >
+                            {isDeletingAccount ? 'Excluindo...' : 'Confirmar Exclusão'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1252,10 +1321,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {activeCategory === 'SOM_E_VIBRACAO' && (
             <div className="space-y-4 animate-in fade-in">
               <div className="p-4 rounded-2xl bg-[#0a0a0a] border border-white/10 space-y-3">
-                <h4 className="text-xs font-black uppercase text-slate-300 tracking-wider font-mono-stat flex items-center gap-1.5">
-                  <Volume2 className="w-3.5 h-3.5 text-yellow-400" />
-                  EFEITOS SONOROS
-                </h4>
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-black uppercase text-slate-300 tracking-wider font-mono-stat flex items-center gap-1.5">
+                    <Volume2 className="w-3.5 h-3.5 text-yellow-400" />
+                    EFEITOS SONOROS
+                  </h4>
+                  <button
+                    type="button"
+                    disabled={!settings.audioHaptics.soundEffectsEnabled}
+                    onClick={() => {
+                      SoundService.configure(
+                        settings.audioHaptics.soundEffectsEnabled,
+                        settings.audioHaptics.soundVolume
+                      );
+                      SoundService.play('session_start');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-yellow-400/15 hover:bg-yellow-400/25 border border-yellow-400/40 text-yellow-300 text-[10px] font-black uppercase font-mono-stat disabled:opacity-40 cursor-pointer active:scale-95 transition-all"
+                  >
+                    🔊 Testar Som
+                  </button>
+                </div>
 
                 <div className="space-y-3">
                   <label className="flex items-center justify-between p-3 rounded-xl bg-black/40 border border-white/5 cursor-pointer">
@@ -1264,15 +1349,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         Sons de Ação & Interface
                       </div>
                       <div className="text-[10px] text-slate-400 font-mono-stat">
-                        Sons ao iniciar sessões, conquistar e subir de nível
+                        Sons ao patinar, frear (slide), reagir, conquistar e navegar
                       </div>
                     </div>
                     <input
                       type="checkbox"
                       checked={settings.audioHaptics.soundEffectsEnabled}
-                      onChange={(e) =>
-                        updateSetting('audioHaptics', 'soundEffectsEnabled', e.target.checked, 'Configuração de som alterada')
-                      }
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        SoundService.configure(checked, settings.audioHaptics.soundVolume);
+                        if (checked) {
+                          SoundService.play('ui_toggle', { intensity: 1 });
+                        }
+                        updateSetting('audioHaptics', 'soundEffectsEnabled', checked, 'Configuração de som alterada');
+                      }}
                       className="w-5 h-5 accent-yellow-400 rounded cursor-pointer"
                     />
                   </label>
@@ -1291,9 +1381,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       max="100"
                       disabled={!settings.audioHaptics.soundEffectsEnabled}
                       value={settings.audioHaptics.soundVolume}
-                      onChange={(e) =>
-                        updateSetting('audioHaptics', 'soundVolume', parseInt(e.target.value, 10))
-                      }
+                      onChange={(e) => {
+                        const vol = parseInt(e.target.value, 10);
+                        SoundService.configure(settings.audioHaptics.soundEffectsEnabled, vol);
+                        SoundService.play('ui_tap', { gainScale: 0.7 });
+                        updateSetting('audioHaptics', 'soundVolume', vol);
+                      }}
                       className="w-full accent-yellow-400 cursor-pointer"
                     />
                   </div>

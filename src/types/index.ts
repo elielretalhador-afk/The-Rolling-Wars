@@ -793,7 +793,9 @@ export type AppNotificationType =
   | 'friend_accept'
   | 'new_record'
   | 'record_beaten'
-  | 'social_activity';
+  | 'social_activity'
+  | 'new_follower'
+  | 'TAGGED_IN_COMMENT';
 
 export interface AppNotification {
   id: string;
@@ -804,7 +806,7 @@ export interface AppNotification {
   timeAgo: string;
   timestamp?: string; // ISO string
   isRead: boolean;
-  actionType?: 'open_clan_profile' | 'open_zone' | 'open_challenge' | 'open_ranking' | 'open_routes' | 'open_profile' | 'open_direct_challenge' | 'open_event' | 'open_progression' | 'open_social_hub';
+  actionType?: 'open_clan_profile' | 'open_zone' | 'open_challenge' | 'open_ranking' | 'open_routes' | 'open_profile' | 'open_direct_challenge' | 'open_event' | 'open_progression' | 'open_social_hub' | 'FEED_POST';
   actionPayload?: {
     zoneId?: string;
     challengeId?: string;
@@ -814,6 +816,7 @@ export interface AppNotification {
     rankingPeriod?: string;
     xpAmount?: number;
     tab?: string;
+    postId?: string;
     [key: string]: any;
   };
   metadata?: Record<string, any>;

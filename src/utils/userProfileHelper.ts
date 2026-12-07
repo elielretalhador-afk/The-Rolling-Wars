@@ -1,5 +1,4 @@
 import { UserProfile } from '../types';
-import { INITIAL_PLAYER_PROGRESSION, INITIAL_EQUIPPED_COSMETICS } from '../data/mockData';
 
 /**
  * Cria uma estrutura de perfil de jogador completamente limpa e única para um novo usuário.
@@ -32,6 +31,9 @@ export function createNewPlayerProfile(
   
   // Avatar único gerado pelo seed do UID caso não tenha avatar personalizado
   const defaultAvatar = `https://api.dicebear.com/7.x/bottts/svg?seed=${uid || shortId}`;
+  const startingLevel = data?.level || 1;
+  const startingXp = data?.xp || 0;
+  const startingTotalXp = data?.totalXP || startingXp;
 
   return {
     id: uid,
@@ -42,10 +44,10 @@ export function createNewPlayerProfile(
     tag: `#${shortId}`,
     avatar: data?.avatar || defaultAvatar,
     bio: data?.bio !== undefined ? data.bio : 'Patinador urbano explorando a cidade e conquistando zonas!',
-    level: data?.level || 1,
-    xp: data?.xp || 0,
+    level: startingLevel,
+    xp: startingXp,
     nextLevelXp: 1000,
-    totalXP: data?.totalXP || (data?.xp || 0),
+    totalXP: startingTotalXp,
     globalRank: 999,
     weeklyRank: 999,
     monthlyRank: 999,
@@ -60,7 +62,7 @@ export function createNewPlayerProfile(
     controlledZonesCount: 0,
     totalKm: data?.totalKm || 0,
     currentSpeedKmH: 0,
-    streakDays: data?.streakDays !== undefined ? data.streakDays : 1,
+    streakDays: data?.streakDays !== undefined ? data.streakDays : 0,
     crew: data?.crew,
     clanId: data?.clanId,
     clanTag: data?.clanTag,
@@ -70,15 +72,29 @@ export function createNewPlayerProfile(
     unlockedAchievementsCount: 0,
     unlockedMedalsCount: 0,
     unlockedTitlesCount: 1,
-    coins: data?.coins !== undefined ? data.coins : 100,
+    coins: data?.coins !== undefined ? data.coins : 0,
     progression: {
-      ...INITIAL_PLAYER_PROGRESSION,
-      level: data?.level || 1,
-      currentXP: data?.xp || 0,
+      playerId: uid,
+      level: startingLevel,
+      currentXP: startingXp,
+      totalXP: startingTotalXp,
+      xpToNextLevel: 1000,
+      progressionPercentage: 0,
+      unlockedRewardsCount: 0,
+      equippedItems: {
+        titleId: 'tit_01',
+        titleName: 'INICIANTE',
+      },
+      xpHistory: [],
+      inventory: [],
+      collections: [],
     },
-    equippedCosmetics: INITIAL_EQUIPPED_COSMETICS,
+    equippedCosmetics: {
+      titleId: 'tit_01',
+      titleName: 'INICIANTE',
+    },
     skateSetup: {
-      model: 'Patinete / Inline Standard',
+      model: 'Patins Inline Standard',
       wheels: '80mm 85A',
       bearings: 'ABEC 7',
     },

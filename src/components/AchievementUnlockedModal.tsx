@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Award, Sparkles, X, Zap, ArrowRight, CheckCircle2, Crown } from 'lucide-react';
 import { Achievement, PlayerTitle } from '../types';
+import { SoundService } from '../services/soundService';
 
 interface AchievementUnlockedModalProps {
   achievement: Achievement | null;
@@ -15,6 +16,12 @@ export const AchievementUnlockedModal: React.FC<AchievementUnlockedModalProps> =
   onViewAllAchievements,
   onEquipTitle,
 }) => {
+  useEffect(() => {
+    if (achievement?.id) {
+      SoundService.play('achievement');
+    }
+  }, [achievement?.id]);
+
   if (!achievement) return null;
 
   const xpReward = achievement.reward?.xp || achievement.xpReward || 100;

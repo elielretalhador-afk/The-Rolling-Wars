@@ -7,6 +7,7 @@ import { Activity, ActivityFilterType, UserProfile, RankPlayer, Clan, Zone, Chal
 import { FeedService } from '../services/feed';
 import { FeedReactionsPicker, SOCIAL_REACTIONS } from './FeedReactionsPicker';
 import { FeedCommentSection } from './FeedCommentSection';
+import { SoundService } from '../services/soundService';
 
 interface FeedViewProps {
   currentUser: UserProfile;
@@ -72,6 +73,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   }, [activities]);
 
   const handleSelectReaction = (actId: string, reactionType: SocialReactionType) => {
+    SoundService.play('social_react');
     setActiveReactionPickerId(null);
     try {
       const updated = FeedService.setReaction(actId, currentUser.id, reactionType);
@@ -105,6 +107,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     taggedUsers?: { id: string; nickname: string }[]
   ) => {
     try {
+      SoundService.play('social_comment');
       const newComment = FeedService.addComment(actId, {
         activityId: actId,
         userId: currentUser.id,
@@ -257,6 +260,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const newPost = await publishPost(postText, mediaFile, currentUser);
       
       TelemetryService.logEvent({ eventName: 'feed_post_created', category: 'SOCIAL' });
+      SoundService.play('ui_success');
       // Update UI
       if (onNewPost) {
         onNewPost(newPost);
@@ -267,6 +271,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       clearMedia();
       setIsComposerOpen(false);
     } catch (e) {
+      SoundService.play('ui_error');
       console.error("Error publishing post:", e);
       TelemetryService.logEvent({ eventName: 'feed_media_upload_failed', category: 'SOCIAL' });
       alert("Erro ao publicar. Verifique sua conexão.");
@@ -338,7 +343,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       </div>
 
       {/* Post Creation Area */}
-      <div className="p-4 bg-[#0a0a0a] border-b border-white/10 flex items-center gap-3 shrink-0 cursor-pointer" onClick={() => setIsComposerOpen(true)}>
+      <div className="p-4 bg-[#0a0a0a] border-b border-white/10 flex items-center gap-3 shrink-0 cursor-pointer" onClick={() => { SoundService.play('ui_modal_open'); setIsComposerOpen(true); }}>
         <img src={currentUser.avatar} alt="Avatar" className="w-10 h-10 rounded-full border border-white/20 object-cover" />
         <div className="flex-1 bg-white/5 border border-white/10 rounded-full px-4 py-2.5 text-sm text-slate-400 font-medium">
           O que você está pensando?

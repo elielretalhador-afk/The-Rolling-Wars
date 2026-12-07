@@ -20,20 +20,9 @@ import {
   PlayerPublicActivity,
   UserEnergy
 } from '../types';
-import { 
-  CURRENT_USER, 
-  INITIAL_ZONES, 
-  INITIAL_SESSION_HISTORY, 
-  INITIAL_NOTIFICATIONS, 
-  INITIAL_ACHIEVEMENTS,
-  INITIAL_CLANS,
-  MOCK_ROUTES,
-  MOCK_CHALLENGES,
-  INITIAL_DIRECT_CHALLENGES,
-  INITIAL_EVENTS
-} from '../data/mockData';
+import { INITIAL_ACHIEVEMENTS } from '../data/mockData';
+import { createNewPlayerProfile } from '../utils/userProfileHelper';
 import { DEFAULT_PLAYER_SETTINGS } from '../data/settingsData';
-import { INITIAL_ACTIVITIES } from '../data/activityData';
 
 
 
@@ -166,19 +155,28 @@ export const DatabaseService = {
     const loadedRoutes = await loadIdb<any[]>(KEYS.ROUTES, []);
     const realRoutes = loadedRoutes.filter((r) => r && r.id && !r.id.startsWith('route_mock_') && !r.id.startsWith('mock_'));
 
+    const cleanAchievements = INITIAL_ACHIEVEMENTS.map((ach) => ({
+      ...ach,
+      progress: 0,
+      currentProgress: 0,
+      unlocked: false,
+      isUnlocked: false,
+      unlockedAt: undefined,
+    }));
+
     return {
-      user: loadLocal<UserProfile>(KEYS.USER, CURRENT_USER),
-      zones: await loadIdb<Zone[]>(KEYS.ZONES, INITIAL_ZONES),
+      user: loadLocal<UserProfile>(KEYS.USER, createNewPlayerProfile('usr_guest')),
+      zones: await loadIdb<Zone[]>(KEYS.ZONES, []),
       sessions: realSessions,
-      notifications: loadLocal<AppNotification[]>(KEYS.NOTIFICATIONS, INITIAL_NOTIFICATIONS),
-      achievements: loadLocal<Achievement[]>(KEYS.ACHIEVEMENTS, INITIAL_ACHIEVEMENTS),
+      notifications: loadLocal<AppNotification[]>(KEYS.NOTIFICATIONS, []),
+      achievements: loadLocal<Achievement[]>(KEYS.ACHIEVEMENTS, cleanAchievements),
       settings: loadLocal<PlayerSettings>(KEYS.SETTINGS, DEFAULT_PLAYER_SETTINGS),
       tutorial: loadLocal<TutorialState>(KEYS.TUTORIAL, { isCompleted: false, isSkipped: false, currentStep: 0 }),
       activities: realActivities,
       routes: realRoutes,
-      challenges: await loadIdb<any[]>(KEYS.CHALLENGES, MOCK_CHALLENGES),
-      directChallenges: await loadIdb<any[]>(KEYS.DIRECT_CHALLENGES, INITIAL_DIRECT_CHALLENGES),
-      events: await loadIdb<any[]>(KEYS.EVENTS, INITIAL_EVENTS)
+      challenges: await loadIdb<any[]>(KEYS.CHALLENGES, []),
+      directChallenges: await loadIdb<any[]>(KEYS.DIRECT_CHALLENGES, []),
+      events: await loadIdb<any[]>(KEYS.EVENTS, [])
     };
   },
 
@@ -630,9 +628,8 @@ activity: PlayerPublicActivity): Promise<void> {
   async getSessionsPaginated(userId: string, pageSize: number = 10, lastDocId?: string): Promise<PaginatedResult<ActivitySession>> {
     await delay(200);
     
-    const allSessions = await loadIdb<ActivitySession[]>(KEYS.SESSIONS, INITIAL_SESSION_HISTORY);
-    // Filtrar pelo usuário atual (mock)
-    const userSessions = allSessions.filter(s => s.playerId === userId || s.playerId === 'usr_me');
+    const allSessions = await loadIdb<ActivitySession[]>(KEYS.SESSIONS, []);
+    const userSessions = allSessions.filter(s => s.playerId === userId);
     userSessions.sort((a, b) => (b.startedAt ? new Date(b.startedAt).getTime() : 0) - (a.startedAt ? new Date(a.startedAt).getTime() : 0));
     
     let startIndex = 0;
@@ -658,7 +655,7 @@ activity: PlayerPublicActivity): Promise<void> {
     this.invalidateZonesCache();
   },
   async updateZone(zoneId: string, updates: Partial<Zone>): Promise<Zone> {
-    const zones = await loadIdb<Zone[]>(KEYS.ZONES, INITIAL_ZONES);
+    const zones = await loadIdb<Zone[]>(KEYS.ZONES, []);
     const index = zones.findIndex(z => z.id === zoneId);
     if (index === -1) throw new Error("Zona não encontrada.");
     
@@ -675,7 +672,7 @@ activity: PlayerPublicActivity): Promise<void> {
   async saveSession(session: ActivitySession): Promise<void> {
     const release = await idbMutex.acquire();
     try {
-      const sessions = await loadIdb<ActivitySession[]>(KEYS.SESSIONS, INITIAL_SESSION_HISTORY);
+      const sessions = await loadIdb<ActivitySession[]>(KEYS.SESSIONS, []);
       if (!sessions.some(s => s.id === session.id)) {
         sessions.unshift(session);
         await saveIdb(KEYS.SESSIONS, sessions);
@@ -707,7 +704,7 @@ activity: PlayerPublicActivity): Promise<void> {
   async saveActivity(activity: PlayerPublicActivity): Promise<void> {
     const release = await idbMutex.acquire();
     try {
-      const activities = await loadIdb<PlayerPublicActivity[]>(KEYS.ACTIVITIES, INITIAL_ACTIVITIES as any);
+      const activities = await loadIdb<PlayerPublicActivity[]>(KEYS.ACTIVITIES, []);
       if (!activities.some(a => a.id === activity.id)) {
         activities.unshift(activity);
         await saveIdb(KEYS.ACTIVITIES, activities);

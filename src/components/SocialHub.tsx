@@ -1,16 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { UserProfile, Activity, ActivityTrackPoint, SocialPlayer, SocialReactionType, ActivityComment } from '../types';
+import { UserProfile, Activity, ActivityTrackPoint, SocialPlayer, SocialReactionType, ActivityComment, AppNotification } from '../types';
 import { SocialService } from '../services/social';
 import { ChatService, ChatMessage } from '../services/chat';
 import { FeedService } from '../services/feed';
-import { ArrowLeft, Users, Search, MessageCircle, MoreVertical, Heart, MessageSquare, Share2, Circle, Clock, Camera, Video, ChevronDown, Check, X, UserPlus, UserMinus, UserCheck, Newspaper, Navigation, MapPin, AtSign, Filter, Sparkles, Flame, Trophy, ThumbsUp } from 'lucide-react';
+import { FeedSeenService, FeedSeenState, INITIAL_UNSEEN_LIMIT } from '../services/feedSeen';
+import { ArrowLeft, Users, Search, MessageCircle, MoreVertical, Heart, MessageSquare, Share2, Circle, Clock, Camera, Video, ChevronDown, ChevronUp, Check, CheckCheck, Bell, X, UserPlus, UserMinus, UserCheck, Newspaper, Navigation, MapPin, AtSign, Filter, Sparkles, Flame, Trophy, ThumbsUp } from 'lucide-react';
 import { PerfilView } from './PerfilView';
-import { publishPost, fetchFeed } from '../lib/feedService';
+import { publishPost, fetchFeed, subscribeToFeed, compressImageForFeed } from '../lib/feedService';
 import { auth } from '../lib/firebase';
 import { get as idbGet, set as idbSet } from 'idb-keyval';
 import { FeedReactionsPicker, SOCIAL_REACTIONS } from './FeedReactionsPicker';
 import { FeedCommentSection } from './FeedCommentSection';
 import { WhatsAppChatRoom } from './WhatsAppChatRoom';
+import { SoundService } from '../services/soundService';
 
 type SocialTab = 'feed' | 'friends' | 'search' | 'chats' | 'chat_room' | 'profile';
 
@@ -19,9 +21,22 @@ interface SocialHubProps {
   currentUser: UserProfile;
   initialTab?: SocialTab;
   onRedoRoute?: (activityId: string, metadata?: any) => void;
+  notifications?: AppNotification[];
+  onMarkNotificationAsRead?: (id: string) => void;
+  onMarkAllNotificationsAsRead?: () => void;
+  onSelectNotificationAction?: (notification: AppNotification) => void;
 }
 
-export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, initialTab = 'feed', onRedoRoute }) => {
+export const SocialHub: React.FC<SocialHubProps> = ({
+  onClose,
+  currentUser,
+  initialTab = 'feed',
+  onRedoRoute,
+  notifications = [],
+  onMarkNotificationAsRead,
+  onMarkAllNotificationsAsRead,
+  onSelectNotificationAction,
+}) => {
   const [activeTab, setActiveTab] = useState<SocialTab>(initialTab);
   const [navHistory, setNavHistory] = useState<SocialTab[]>(['feed']);
   
@@ -29,6 +44,14 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
   const [feedActivities, setFeedActivities] = useState<Activity[]>([]);
   const [isLoadingFeed, setIsLoadingFeed] = useState(true);
   const [mediaBlobUrls, setMediaBlobUrls] = useState<Record<string, string>>({});
+  const [brokenMediaIds, setBrokenMediaIds] = useState<Record<string, boolean>>({});
+  const [previewModalImage, setPreviewModalImage] = useState<string | null>(null);
+  const [visitSeenState, setVisitSeenState] = useState<FeedSeenState | null>(null);
+  const [showSeenHistory, setShowSeenHistory] = useState(false);
+  const [justPublishedIds, setJustPublishedIds] = useState<string[]>([]);
+  const latestActivitiesRef = useRef<Activity[]>([]);
+  const latestVisitSeenRef = useRef<FeedSeenState | null>(null);
+  const hasAutoMarkedVisitRef = useRef(false);
   
   const [friends, setFriends] = useState<SocialPlayer[]>([]);
   const [friendRequests, setFriendRequests] = useState<SocialPlayer[]>([]);
@@ -119,6 +142,7 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
   };
 
   const navigateTo = (tab: SocialTab, skipHistory = false) => {
+    SoundService.play('ui_tap');
     setActiveTab(tab);
     if (!skipHistory) {
       setNavHistory(prev => [...prev, tab]);
@@ -126,6 +150,7 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
   };
 
   const goBack = () => {
+    SoundService.play('ui_tap');
     if (navHistory.length > 1) {
       const newHistory = [...navHistory];
       newHistory.pop(); // remove current
@@ -154,8 +179,40 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
   };
 
   useEffect(() => {
+    latestActivitiesRef.current = feedActivities;
+  }, [feedActivities]);
+
+  useEffect(() => {
+    latestVisitSeenRef.current = visitSeenState;
+  }, [visitSeenState]);
+
+  useEffect(() => {
+    let isCancelled = false;
+    let unsubscribeFeed: (() => void) | undefined;
+
     if (activeTab === 'feed') {
+      hasAutoMarkedVisitRef.current = false;
+      setShowSeenHistory(false);
+      setJustPublishedIds([]);
+
+      const initialLocalSeen = FeedSeenService.getLocalSeenState(effectiveUserId);
+      setVisitSeenState(initialLocalSeen);
+      latestVisitSeenRef.current = initialLocalSeen;
+
+      FeedSeenService.loadUserFeedSeenState(effectiveUserId).then((mergedState) => {
+        if (!isCancelled && !hasAutoMarkedVisitRef.current) {
+          setVisitSeenState(mergedState);
+          latestVisitSeenRef.current = mergedState;
+        }
+      });
+
       loadFeed();
+      unsubscribeFeed = subscribeToFeed((remotePosts) => {
+        if (!isCancelled) {
+          mergeAndSetFeed(remotePosts);
+          setIsLoadingFeed(false);
+        }
+      });
       loadSuggestedFriends();
       loadFriends(); // para popular a lista de amigos usada nas marcações @amigo
     } else if (activeTab === 'friends') {
@@ -164,7 +221,40 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
     } else if (activeTab === 'chats') {
       loadChats();
     }
-  }, [activeTab]);
+
+    return () => {
+      isCancelled = true;
+      if (unsubscribeFeed) unsubscribeFeed();
+      if (activeTab === 'feed' && latestActivitiesRef.current.length > 0) {
+        FeedSeenService.markFeedItemsAsSeen(
+          effectiveUserId,
+          latestActivitiesRef.current,
+          latestVisitSeenRef.current || undefined
+        ).catch(() => {});
+      }
+    };
+  }, [activeTab, effectiveUserId]);
+
+  // Marca automaticamente os itens carregados como vistos para a próxima visita deste usuário,
+  // mantendo o snapshot atual estável na tela durante a sessão aberta
+  useEffect(() => {
+    if (
+      activeTab !== 'feed' ||
+      isLoadingFeed ||
+      !visitSeenState ||
+      feedActivities.length === 0 ||
+      hasAutoMarkedVisitRef.current
+    ) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      hasAutoMarkedVisitRef.current = true;
+      FeedSeenService.markFeedItemsAsSeen(effectiveUserId, feedActivities, visitSeenState).catch(() => {});
+    }, 1400);
+
+    return () => clearTimeout(timer);
+  }, [activeTab, isLoadingFeed, visitSeenState, feedActivities, effectiveUserId]);
 
   useEffect(() => {
     return () => {
@@ -174,55 +264,70 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
     };
   }, [mediaPreview]);
 
+  const mergeAndSetFeed = (remoteActivities: Activity[]) => {
+    const localActivities = FeedService.getFeed(currentUser.id, []);
+
+    // Mescla atividades locais e remotas por ID; dados remotos têm prioridade na mídia publicada
+    const map = new Map<string, Activity>();
+    localActivities.forEach((act) => {
+      if (act && act.id) map.set(act.id, act);
+    });
+    remoteActivities.forEach((act) => {
+      if (!act || !act.id) return;
+      const existing = map.get(act.id);
+      map.set(act.id, {
+        ...(existing || {}),
+        ...act,
+        mediaUrl: act.mediaUrl || existing?.mediaUrl,
+        reactions: existing?.reactions || act.reactions,
+        userReaction: existing?.userReaction ?? act.userReaction,
+        hasLiked: existing?.hasLiked ?? act.hasLiked,
+        commentsList: existing?.commentsList || act.commentsList,
+      });
+    });
+
+    const combined = Array.from(map.values());
+    combined.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    // Critério FASE 5.9C: Filtrar publicações de teste de sessões com 0.0 km
+    const filtered = combined.filter((act) => {
+      if (!act || !act.id) return false;
+      if (act.id.startsWith('act_mock_') || act.id.startsWith('mock_')) return false;
+      if (act.type === 'SESSION_COMPLETED') {
+        const dist = act.metadata?.distanceKm;
+        const desc = act.description || '';
+        if (dist === 0 || dist === 0.0 || (dist === undefined && (desc.includes('0.0 km') || desc.includes('0 km')))) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    setFeedActivities(filtered);
+
+    // Carrega mídias locais persistidas em IndexedDB apenas quando não há URL remota/Data URL válida
+    filtered.forEach(async (act) => {
+      if (act.mediaUrl && !act.mediaUrl.startsWith('blob:')) return;
+      try {
+        const savedBlob = await idbGet(`urb_media_${act.id}`);
+        if (savedBlob instanceof Blob) {
+          const blobUrl = URL.createObjectURL(savedBlob);
+          setMediaBlobUrls((prev) => (prev[act.id] ? prev : { ...prev, [act.id]: blobUrl }));
+        }
+      } catch (_) {}
+    });
+  };
+
   const loadFeed = async () => {
     setIsLoadingFeed(true);
     try {
-      const localActivities = FeedService.getFeed(currentUser.id, []);
       let remoteActivities: Activity[] = [];
       try {
         remoteActivities = await fetchFeed();
       } catch (err) {
         console.warn('Erro ao carregar feed remoto:', err);
       }
-
-      // Mescla atividades remotas e locais por ID sem duplicatas
-      const map = new Map<string, Activity>();
-      remoteActivities.forEach((act) => {
-        if (act && act.id) map.set(act.id, act);
-      });
-      localActivities.forEach((act) => {
-        if (act && act.id) map.set(act.id, act);
-      });
-
-      const combined = Array.from(map.values());
-      combined.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-      // Critério FASE 5.9C: Filtrar publicações de teste de sessões com 0.0 km
-      const filtered = combined.filter((act) => {
-        if (!act || !act.id) return false;
-        if (act.id.startsWith('act_mock_') || act.id.startsWith('mock_')) return false;
-        if (act.type === 'SESSION_COMPLETED') {
-          const dist = act.metadata?.distanceKm;
-          const desc = act.description || '';
-          if (dist === 0 || dist === 0.0 || (dist === undefined && (desc.includes('0.0 km') || desc.includes('0 km')))) {
-            return false;
-          }
-        }
-        return true;
-      });
-
-      setFeedActivities(filtered);
-
-      // Carrega mídias locais persistidas em IndexedDB para fotos e vídeos gravados
-      filtered.forEach(async (act) => {
-        try {
-          const savedBlob = await idbGet(`urb_media_${act.id}`);
-          if (savedBlob instanceof Blob) {
-            const blobUrl = URL.createObjectURL(savedBlob);
-            setMediaBlobUrls((prev) => ({ ...prev, [act.id]: blobUrl }));
-          }
-        } catch (_) {}
-      });
+      mergeAndSetFeed(remoteActivities);
     } catch (e) {
       console.warn(e);
     } finally {
@@ -283,6 +388,7 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
   };
 
   const handleSelectReaction = (actId: string, reactionType: SocialReactionType) => {
+    SoundService.play('social_react');
     const updated = FeedService.setReaction(actId, currentUser.id, reactionType);
     setFeedActivities((prev: Activity[]) =>
       prev.map((a) => {
@@ -309,6 +415,7 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
     parentId?: string,
     taggedUsers?: { id: string; nickname: string }[]
   ) => {
+    SoundService.play('social_comment');
     const newComment = FeedService.addComment(actId, {
       activityId: actId,
       userId: currentUser.id,
@@ -441,27 +548,38 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
     setUploadError(null);
     try {
       let createdPost: Activity | null = null;
-      let chosenMediaUrl: string | undefined = undefined;
-      if (mediaFile) {
-        chosenMediaUrl = URL.createObjectURL(mediaFile);
-      }
-      
-      // Tenta publicação online se usuário estiver autenticado no Firebase
-      // com garantia estrita de timeout para nunca travar em loop
+      let syncedToCloud = false;
+
       if (auth.currentUser) {
         try {
-          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000));
-          createdPost = await Promise.race([
-            publishPost(postText.trim(), mediaFile, currentUser),
-            timeoutPromise,
-          ]);
+          createdPost = await publishPost(postText.trim(), mediaFile, currentUser);
+          syncedToCloud = true;
         } catch (firebaseErr: any) {
-          console.warn('Upload via Firestore/Storage falhou ou atingiu timeout, salvando localmente:', firebaseErr);
+          console.warn('Falha ao publicar no Firestore/Storage:', firebaseErr);
+          if (mediaFile && mediaType === 'VIDEO') {
+            setUploadError(firebaseErr?.message || 'Não foi possível enviar o vídeo para a nuvem.');
+            return;
+          }
         }
       }
 
-      // Se publicação online não ocorreu, salva no repositório local
+      // Fallback local caso usuário não esteja conectado via Firebase Auth ou offline
       if (!createdPost) {
+        let fallbackMediaUrl: string | undefined = undefined;
+        let blobToCache: Blob | null = mediaFile;
+
+        if (mediaFile && mediaType === 'IMAGE') {
+          try {
+            const compressed = await compressImageForFeed(mediaFile);
+            fallbackMediaUrl = compressed.dataUrl;
+            blobToCache = compressed.blob;
+          } catch {
+            fallbackMediaUrl = URL.createObjectURL(mediaFile);
+          }
+        } else if (mediaFile) {
+          fallbackMediaUrl = URL.createObjectURL(mediaFile);
+        }
+
         createdPost = FeedService.createActivity({
           playerId: currentUser.id,
           authId: currentUser.authId,
@@ -473,22 +591,35 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
           visibility: 'PUBLIC',
           title: currentUser.nickname || 'Patinador',
           description: postText.trim(),
-          mediaUrl: chosenMediaUrl,
+          mediaUrl: fallbackMediaUrl,
         });
-      }
 
-      // Se havia mídia, vincula a URL do blob e persiste em IndexedDB
-      if (createdPost && mediaFile) {
-        if (chosenMediaUrl) {
-          setMediaBlobUrls((prev) => ({ ...prev, [createdPost!.id]: chosenMediaUrl! }));
+        if (blobToCache) {
+          try {
+            await idbSet(`urb_media_${createdPost.id}`, blobToCache);
+          } catch (_) {}
         }
-        try {
-          await idbSet(`urb_media_${createdPost.id}`, mediaFile);
-        } catch (_) {}
+
+        showSocialToast(
+          auth.currentUser
+            ? 'Sem conexão — publicação salva apenas neste dispositivo.'
+            : 'Salvo localmente. Entre com Google para publicar para todos!'
+        );
+      } else if (syncedToCloud) {
+        SoundService.play('ui_success');
+        showSocialToast('Publicação enviada para a comunidade!');
       }
 
       if (createdPost) {
+        if (!syncedToCloud) {
+          SoundService.play('ui_success');
+        }
+        if (createdPost.mediaUrl && createdPost.mediaUrl.startsWith('blob:')) {
+          setMediaBlobUrls((prev) => ({ ...prev, [createdPost!.id]: createdPost!.mediaUrl! }));
+        }
+        setJustPublishedIds((prev) => [createdPost!.id, ...prev]);
         setFeedActivities((prev) => [createdPost!, ...prev.filter((p) => p.id !== createdPost!.id)]);
+        FeedSeenService.markFeedItemsAsSeen(effectiveUserId, [createdPost], visitSeenState || undefined).catch(() => {});
       }
 
       setPostText('');
@@ -505,7 +636,7 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
     setIsLoadingFriends(true);
     try {
       const localList = getFriendsLocal();
-      if (currentUser.authId) {
+      if (currentUser.authId && auth.currentUser && auth.currentUser.uid === currentUser.authId) {
         const loadedFriends = await SocialService.getFriends(currentUser.authId, currentUser.authId);
         // Junta lista remota com lista local evitando duplicatas
         const map = new Map<string, SocialPlayer>();
@@ -519,6 +650,7 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
         setFriendRequests(requests);
       } else {
         setFriends(localList);
+        setFriendRequests([]);
       }
     } catch (e) {
       console.warn(e);
@@ -803,10 +935,13 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
         <div className="flex items-center gap-1">
           <button 
             onClick={() => navigateTo('feed')} 
-            className={`p-2 rounded-xl transition-colors ${activeTab === 'feed' ? 'text-yellow-400 bg-yellow-400/10' : 'text-slate-300 hover:text-white hover:bg-white/5'}`}
+            className={`relative p-2 rounded-xl transition-colors ${activeTab === 'feed' ? 'text-yellow-400 bg-yellow-400/10' : 'text-slate-300 hover:text-white hover:bg-white/5'}`}
             title="Publicações"
           >
             <Newspaper className="w-5 h-5" />
+            {(notifications.some((n) => !n.isRead) || friendRequests.length > 0) && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-yellow-400 shadow-[0_0_8px_#fce803]" />
+            )}
           </button>
           <button 
             onClick={() => navigateTo('friends')} 
@@ -1047,7 +1182,148 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
               )}
             </div>
 
-            {/* FEED LIST */}
+            {/* ÚLTIMAS NOTIFICAÇÕES NÃO VISTAS POR ESTE USUÁRIO */}
+            {(() => {
+              const unreadNotifications = [...notifications]
+                .filter((n) => !n.isRead)
+                .sort((a, b) => {
+                  const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+                  const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+                  return tb - ta;
+                });
+
+              const totalUnreadNotifs = unreadNotifications.length + friendRequests.length;
+              if (totalUnreadNotifs === 0) return null;
+
+              return (
+                <div className="mb-5 rounded-2xl bg-gradient-to-br from-[#13223e]/95 via-[#0d182b]/95 to-[#09111e] border border-yellow-400/40 p-3.5 shadow-[0_0_24px_rgba(252,232,3,0.12)]">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-7 h-7 rounded-xl bg-yellow-400/15 border border-yellow-400/40 flex items-center justify-center text-yellow-400 shrink-0 relative">
+                        <Bell className="w-4 h-4" />
+                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-yellow-400 border border-[#0d182b] animate-pulse" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-black uppercase tracking-wider text-white font-display truncate">
+                            Notificações Não Vistas
+                          </span>
+                          <span className="px-1.5 py-0.2 rounded-full bg-yellow-400 text-black text-[10px] font-black font-mono-stat shrink-0">
+                            {totalUnreadNotifs}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 font-mono-stat truncate">
+                          Últimas novidades para @{currentUser.nickname}
+                        </p>
+                      </div>
+                    </div>
+
+                    {unreadNotifications.length > 0 && onMarkAllNotificationsAsRead && (
+                      <button
+                        type="button"
+                        id="btn-feed-mark-all-notifs-seen"
+                        onClick={() => onMarkAllNotificationsAsRead()}
+                        className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-yellow-400/15 hover:bg-yellow-400/25 border border-yellow-400/30 text-yellow-300 text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>Marcar vistas</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    {friendRequests.slice(0, 3).map((req) => (
+                      <div
+                        key={`feed-req-${req.id}`}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-black/45 border border-yellow-400/25"
+                      >
+                        <div
+                          className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
+                          onClick={() => openProfile(req)}
+                        >
+                          <img
+                            src={req.avatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${req.nickname}`}
+                            alt={req.name}
+                            className="w-8 h-8 rounded-full border border-yellow-400/40 object-cover shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">
+                              {req.name} quer ser seu amigo
+                            </div>
+                            <div className="text-[10px] text-yellow-400/90 font-mono-stat truncate">
+                              @{req.nickname} • Solicitação pendente
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleAcceptFriend(req)}
+                            className="p-1.5 rounded-lg bg-yellow-400 hover:bg-yellow-300 text-black cursor-pointer transition-colors"
+                            title="Aceitar"
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRejectFriend(req)}
+                            className="p-1.5 rounded-lg bg-white/10 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 cursor-pointer transition-colors"
+                            title="Recusar"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {unreadNotifications.slice(0, 5).map((notif) => (
+                      <button
+                        key={`feed-notif-${notif.id}`}
+                        type="button"
+                        onClick={() => {
+                          onMarkNotificationAsRead?.(notif.id);
+                          if (notif.actionType === 'FEED_POST' && notif.actionPayload) {
+                            const postId = typeof notif.actionPayload === 'string' ? notif.actionPayload : notif.actionPayload?.postId;
+                            if (postId) {
+                              setExpandedComments((prev) => ({ ...prev, [postId]: true }));
+                            }
+                            return;
+                          }
+                          if (notif.actionType === 'open_social_hub') {
+                            const targetTab = (notif.actionPayload as any)?.tab;
+                            if (targetTab === 'friends' || targetTab === 'chats' || targetTab === 'search') {
+                              navigateTo(targetTab);
+                              return;
+                            }
+                          }
+                          onSelectNotificationAction?.(notif);
+                        }}
+                        className="w-full text-left flex items-start justify-between gap-2.5 p-2.5 rounded-xl bg-black/40 hover:bg-black/60 border border-white/10 hover:border-yellow-400/40 transition-all cursor-pointer group"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-yellow-400 shrink-0" />
+                            <span className="text-xs font-bold text-white group-hover:text-yellow-300 transition-colors truncate">
+                              {notif.title}
+                            </span>
+                          </div>
+                          {notif.message && (
+                            <p className="text-[11px] text-slate-300 mt-0.5 line-clamp-2 leading-snug">
+                              {notif.message}
+                            </p>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-400 font-mono-stat shrink-0 mt-0.5">
+                          {notif.timeAgo || 'Agora'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* FEED LIST (SOMENTE ÚLTIMAS NÃO VISTAS PRIMEIRO, POR USUÁRIO) */}
             <div className="space-y-4">
               {isLoadingFeed ? (
                 <div className="text-center py-12 text-slate-500 font-mono-stat text-xs uppercase tracking-wider flex items-center justify-center gap-2">
@@ -1091,7 +1367,47 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
                   );
                 }
 
-                return filteredList.map((act, i) => {
+                const effectiveSeenState = visitSeenState || FeedSeenService.getLocalSeenState(effectiveUserId);
+                const isFirstEverVisit =
+                  effectiveSeenState.lastFeedSeenAt === null &&
+                  effectiveSeenState.seenPostIds.length === 0;
+
+                const rawUnseen: Activity[] = [];
+                const previouslySeenActivities: Activity[] = [];
+
+                filteredList.forEach((act) => {
+                  if (justPublishedIds.includes(act.id)) {
+                    rawUnseen.push(act);
+                  } else if (FeedSeenService.isActivityUnseen(act, effectiveUserId, effectiveSeenState)) {
+                    rawUnseen.push(act);
+                  } else {
+                    previouslySeenActivities.push(act);
+                  }
+                });
+
+                const unseenActivities = isFirstEverVisit
+                  ? rawUnseen.slice(0, INITIAL_UNSEEN_LIMIT)
+                  : rawUnseen;
+                if (isFirstEverVisit && rawUnseen.length > INITIAL_UNSEEN_LIMIT) {
+                  previouslySeenActivities.push(...rawUnseen.slice(INITIAL_UNSEEN_LIMIT));
+                }
+
+                const handleMarkFeedSeenNow = async () => {
+                  hasAutoMarkedVisitRef.current = true;
+                  const nextState = await FeedSeenService.markFeedItemsAsSeen(
+                    effectiveUserId,
+                    feedActivities,
+                    effectiveSeenState
+                  );
+                  setVisitSeenState(nextState);
+                  setJustPublishedIds([]);
+                  if (notifications.some((n) => !n.isRead)) {
+                    onMarkAllNotificationsAsRead?.();
+                  }
+                  showSocialToast('Feed marcado como visto!');
+                };
+
+                const renderActivityCard = (act: Activity, i: number, isUnseenCard: boolean) => {
                   const isCommentsOpen = !!expandedComments[act.id];
                   const hasUserReaction = !!act.userReaction;
                   const currentReactionObj = SOCIAL_REACTIONS.find((r) => r.type === act.userReaction);
@@ -1103,8 +1419,21 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
                   const activeReactionTypes = Object.entries(reactionCounts).filter(([_, count]) => count > 0);
 
                   return (
-                    <div key={`act-${act.id}-${i}`} className="bg-[#102a70]/30 border border-[#000000]/30 rounded-2xl p-4 shadow-sm backdrop-blur-sm relative">
-                      <div className="flex items-center gap-3 mb-3">
+                    <div
+                      key={`act-${act.id}-${i}`}
+                      className={`rounded-2xl p-4 shadow-sm backdrop-blur-sm relative transition-all ${
+                        isUnseenCard
+                          ? 'bg-[#102a70]/45 border border-yellow-400/35 shadow-[0_0_20px_rgba(252,232,3,0.08)]'
+                          : 'bg-[#102a70]/25 border border-[#000000]/30'
+                      }`}
+                    >
+                      {isUnseenCard && (
+                        <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full bg-yellow-400/15 border border-yellow-400/40 text-yellow-300 text-[9px] font-black uppercase tracking-wider font-mono-stat">
+                          Nova
+                        </span>
+                      )}
+
+                      <div className="flex items-center gap-3 mb-3 pr-14">
                         <img 
                           src={act.playerAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${act.playerNickname || 'Patinador'}`} 
                           className="w-10 h-10 rounded-full border border-slate-700 object-cover cursor-pointer hover:border-yellow-400 transition-colors" 
@@ -1135,27 +1464,52 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
                       )}
 
                       {/* MEDIA CONTENT */}
-                      {(act.mediaUrl || mediaBlobUrls[act.id]) && (
-                        <div className="mb-3 rounded-xl overflow-hidden border border-white/10 bg-black/50">
-                          {act.type === 'VIDEO' || (act.mediaUrl && (act.mediaUrl.endsWith('.mp4') || act.mediaUrl.includes('video'))) ? (
-                            <video 
-                              src={mediaBlobUrls[act.id] || act.mediaUrl} 
-                              controls 
-                              playsInline
-                              className="w-full max-h-80 object-contain bg-black" 
-                              preload="metadata" 
-                            />
-                          ) : (
-                            <img 
-                              src={mediaBlobUrls[act.id] || act.mediaUrl} 
-                              alt="Mídia da publicação" 
-                              className="w-full max-h-80 object-cover cursor-pointer hover:opacity-95 transition-opacity" 
-                              loading="lazy" 
-                              onClick={() => window.open(mediaBlobUrls[act.id] || act.mediaUrl, '_blank')}
-                            />
-                          )}
-                        </div>
-                      )}
+                      {(() => {
+                        const resolvedMediaUrl =
+                          mediaBlobUrls[act.id] ||
+                          (act.mediaUrl && !act.mediaUrl.startsWith('blob:') ? act.mediaUrl : undefined);
+                        const hasExpiredBlob = Boolean(act.mediaUrl?.startsWith('blob:') && !mediaBlobUrls[act.id]);
+                        const isBroken = Boolean(brokenMediaIds[act.id]);
+
+                        if (!resolvedMediaUrl && !hasExpiredBlob) return null;
+
+                        if (!resolvedMediaUrl || isBroken) {
+                          return (
+                            <div className="mb-3 rounded-xl border border-white/10 bg-black/40 px-3 py-4 text-center text-[11px] text-slate-400 font-mono-stat">
+                              Mídia indisponível neste dispositivo
+                            </div>
+                          );
+                        }
+
+                        const isVideoMedia =
+                          act.type === 'VIDEO' ||
+                          resolvedMediaUrl.startsWith('data:video/') ||
+                          /\.(mp4|webm|mov|m4v)(\?|$)/i.test(resolvedMediaUrl);
+
+                        return (
+                          <div className="mb-3 rounded-xl overflow-hidden border border-white/10 bg-black/50">
+                            {isVideoMedia ? (
+                              <video
+                                src={resolvedMediaUrl}
+                                controls
+                                playsInline
+                                className="w-full max-h-80 object-contain bg-black"
+                                preload="metadata"
+                                onError={() => setBrokenMediaIds((prev) => ({ ...prev, [act.id]: true }))}
+                              />
+                            ) : (
+                              <img
+                                src={resolvedMediaUrl}
+                                alt="Mídia da publicação"
+                                className="w-full max-h-80 object-cover cursor-pointer hover:opacity-95 transition-opacity"
+                                loading="lazy"
+                                onClick={() => setPreviewModalImage(resolvedMediaUrl)}
+                                onError={() => setBrokenMediaIds((prev) => ({ ...prev, [act.id]: true }))}
+                              />
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* ROUTE REDO BADGE IF AVAILABLE */}
                       {Boolean(
@@ -1341,7 +1695,70 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
                       )}
                     </div>
                   );
-                });
+                };
+
+                return (
+                  <>
+                    {unseenActivities.length > 0 ? (
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between px-1">
+                          <div className="flex items-center gap-2">
+                            <span className="w-2 h-2 rounded-full bg-yellow-400 shadow-[0_0_8px_#fce803]" />
+                            <span className="text-[11px] font-black uppercase tracking-wider text-yellow-400 font-mono-stat">
+                              Últimas novidades não vistas ({unseenActivities.length})
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleMarkFeedSeenNow}
+                            className="text-[10px] font-bold uppercase tracking-wider text-slate-300 hover:text-yellow-400 flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <CheckCheck className="w-3.5 h-3.5" />
+                            <span>Marcar vistas</span>
+                          </button>
+                        </div>
+
+                        {unseenActivities.map((act, i) => renderActivityCard(act, i, true))}
+                      </div>
+                    ) : (
+                      <div className="bg-[#0b1322]/90 border border-white/10 rounded-2xl p-6 text-center flex flex-col items-center justify-center">
+                        <div className="w-11 h-11 rounded-full bg-yellow-400/10 border border-yellow-400/30 flex items-center justify-center text-yellow-400 mb-2.5">
+                          <CheckCheck className="w-5 h-5" />
+                        </div>
+                        <h3 className="font-display font-black text-white text-sm uppercase tracking-wider">
+                          Você está em dia!
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-1 max-w-xs leading-relaxed">
+                          Nenhuma nova publicação desde o seu último acesso em @{currentUser.nickname}.
+                        </p>
+                      </div>
+                    )}
+
+                    {previouslySeenActivities.length > 0 && (
+                      <div className="pt-2">
+                        <button
+                          type="button"
+                          id="btn-toggle-seen-feed-history"
+                          onClick={() => setShowSeenHistory((prev) => !prev)}
+                          className="w-full py-2.5 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-300 hover:text-white text-xs font-bold uppercase tracking-wider font-mono-stat flex items-center justify-between transition-all cursor-pointer"
+                        >
+                          <span>Publicações já vistas anteriormente ({previouslySeenActivities.length})</span>
+                          {showSeenHistory ? (
+                            <ChevronUp className="w-4 h-4 text-yellow-400" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-slate-400" />
+                          )}
+                        </button>
+
+                        {showSeenHistory && (
+                          <div className="space-y-4 mt-3">
+                            {previouslySeenActivities.map((act, i) => renderActivityCard(act, i, false))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
               })()}
             </div>
           </div>
@@ -1663,6 +2080,29 @@ export const SocialHub: React.FC<SocialHubProps> = ({ onClose, currentUser, init
         )}
 
       </div>
+
+      {/* LIGHTBOX FULLSCREEN PARA IMAGEM DO FEED */}
+      {previewModalImage && (
+        <div
+          className="fixed inset-0 z-[130] bg-black/95 flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setPreviewModalImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewModalImage(null)}
+            aria-label="Fechar imagem"
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={previewModalImage}
+            alt="Visualização ampliada"
+            className="max-w-full max-h-[88vh] object-contain rounded-xl shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   );
 };

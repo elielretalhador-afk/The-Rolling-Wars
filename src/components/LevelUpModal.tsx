@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ArrowRight, CheckCircle2, Crown, Sparkles, X, Zap } from 'lucide-react';
 import { LevelDefinition, Reward } from '../types';
 import { getRarityColor } from '../data/progressionData';
+import { SoundService } from '../services/soundService';
 
 interface LevelUpModalProps {
   isOpen: boolean;
@@ -18,6 +19,12 @@ export const LevelUpModal: React.FC<LevelUpModalProps> = ({
   levelDefinition,
   onOpenInventory,
 }) => {
+  useEffect(() => {
+    if (isOpen) {
+      SoundService.play('level_up');
+    }
+  }, [isOpen, newLevel]);
+
   if (!isOpen) return null;
 
   const rewards = levelDefinition?.rewards || [];

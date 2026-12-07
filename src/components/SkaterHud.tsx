@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { ActivitySession, Challenge, SessionStatus, SkateRoute, UserProfile, Zone, ZoneConquestProgress, UserEnergy } from '../types';
 import { EnergyService } from '../services/energyService';
+import { SoundService } from '../services/soundService';
 
 interface SkaterHudProps {
   user: UserProfile;
@@ -270,7 +271,10 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
               <button
                 key={category}
                 id={`filter-btn-${category.toLowerCase()}`}
-                onClick={() => onSelectFilter(category)}
+                onClick={() => {
+                  SoundService.play('ui_tap');
+                  onSelectFilter(category);
+                }}
                 className={`px-3 py-1 text-xs font-bold uppercase tracking-wider rounded-xl whitespace-nowrap transition-all duration-200 shadow-md ${
                   isActive
                     ? 'bg-yellow-400 text-black shadow-[0_0_15px_rgba(252,232,3,0.4)] scale-105 border-2 border-yellow-400'
@@ -588,7 +592,10 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
         {onOpenNearbyZones && (
           <button
             id="btn-explore-zones"
-            onClick={onOpenNearbyZones}
+            onClick={() => {
+              SoundService.play('ui_modal_open');
+              onOpenNearbyZones();
+            }}
             title="Explorar e Ver Lista de Zonas"
             className="group relative flex items-center justify-center w-11 h-11 rounded-2xl bg-[#000000]/95 border border-white/15 text-white shadow-[0_6px_20px_rgba(0,0,0,0.8)] transition-all duration-150 hover:border-yellow-400 hover:text-yellow-400 hover:scale-105 active:scale-95 cursor-pointer"
           >
@@ -603,7 +610,10 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
         {/* Center on User Location Button */}
         <button
           id="btn-center-user"
-          onClick={onCenterUser}
+          onClick={() => {
+            SoundService.play('ui_tap');
+            onCenterUser();
+          }}
           title="Centralizar no Patinador"
           className="group relative flex items-center justify-center w-11 h-11 rounded-2xl bg-[#000000]/95 border border-white/15 text-white shadow-[0_6px_20px_rgba(0,0,0,0.8)] transition-all duration-150 hover:border-yellow-400 hover:text-yellow-400 hover:scale-105 active:scale-95 cursor-pointer"
         >
@@ -1015,7 +1025,10 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
             {onOpenRotas && (
               <button
                 type="button"
-                onClick={onOpenRotas}
+                onClick={() => {
+                  SoundService.play('ui_nav', { intensity: 0.2 });
+                  onOpenRotas();
+                }}
                 className="flex flex-col items-center justify-center py-2 px-1.5 rounded-[18px] bg-[#ea580c]/30 hover:bg-[#ea580c]/50 border border-[#ea580c]/60 hover:border-[#ea580c] transition-all active:scale-95 shrink-0 w-[64px] sm:w-[76px] cursor-pointer"
               >
                 <Navigation className="w-5 h-5 text-white mb-1 shrink-0" />
@@ -1058,7 +1071,10 @@ export const SkaterHud: React.FC<SkaterHudProps> = ({
             {onOpenDesafios && (
               <button
                 type="button"
-                onClick={onOpenDesafios}
+                onClick={() => {
+                  SoundService.play('ui_nav', { intensity: 0.75 });
+                  onOpenDesafios();
+                }}
                 className="flex flex-col items-center justify-center py-2 px-1.5 rounded-[18px] bg-[#ea580c]/30 hover:bg-[#ea580c]/50 border border-[#ea580c]/60 hover:border-[#ea580c] transition-all active:scale-95 shrink-0 w-[64px] sm:w-[76px] cursor-pointer"
               >
                 <Swords className="w-5 h-5 text-white mb-1 shrink-0" />

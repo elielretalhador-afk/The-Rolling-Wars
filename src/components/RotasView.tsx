@@ -1,6 +1,7 @@
 import React from 'react';
 import { Clock, Zap, MapPin, Compass, ChevronRight, RotateCcw, Map, Navigation, ArrowLeft, Activity } from 'lucide-react';
 import { ActivitySession, SkateRoute } from '../types';
+import { SoundService } from '../services/soundService';
 
 interface RotasViewProps {
   sessions?: ActivitySession[];
@@ -62,7 +63,10 @@ export const RotasView: React.FC<RotasViewProps> = ({
           <button
             type="button"
             id="btn-back-to-map-rotas"
-            onClick={onBackToMap}
+            onClick={() => {
+              SoundService.play('ui_modal_close');
+              onBackToMap();
+            }}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white text-xs font-mono-stat uppercase tracking-wider active:scale-95 transition-all"
           >
             <ArrowLeft className="w-3.5 h-3.5" />

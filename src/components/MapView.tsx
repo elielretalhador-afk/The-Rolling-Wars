@@ -119,6 +119,7 @@ interface MapViewProps {
   liveChallenge?: LiveChallenge | null;
   activeSegmentAttempt?: any;
   isCreatingZone?: boolean;
+  isSessionActive?: boolean;
   drawnPath?: [number, number][];
   onPickCoordinateForNewZone?: (coords: [number, number]) => void;
   centerTrigger: number;
@@ -142,6 +143,7 @@ export const MapView: React.FC<MapViewProps> = ({
   liveChallenge = null,
   activeSegmentAttempt,
   isCreatingZone,
+  isSessionActive = false,
   drawnPath = [],
   onPickCoordinateForNewZone,
   centerTrigger,
@@ -151,6 +153,7 @@ export const MapView: React.FC<MapViewProps> = ({
   const mapInstanceRef = useRef<L.Map | null>(null);
   const userMarkerRef = useRef<L.Marker | null>(null);
   const hasInitiallyCenteredRef = useRef<boolean>(false);
+  const isFollowingUserRef = useRef<boolean>(true);
   const zoneLayersRef = useRef<{ [id: string]: { layer: L.Layer; marker: L.Marker; glowLayer?: L.Layer } }>({});
   const drawingLayerRef = useRef<L.Layer | null>(null);
   const routeLayersRef = useRef<{
@@ -211,80 +214,7 @@ export const MapView: React.FC<MapViewProps> = ({
     userCoordsRef.current = currentCoords;
   }
 
-  // Create custom visual player marker icon with 3-tier fallback
-  const createPlayerIcon = () => {
-    return L.divIcon({
-      className: 'player-custom-marker',
-      html: `
-        <div class="relative flex items-center justify-center w-14 h-14 pointer-events-none select-none">
-          <!-- Level 3 Fallback Base & Pulsing Radar Wave (Always active) -->
-          <div class="absolute inset-0 m-auto w-12 h-12 rounded-full bg-[#fce803]/25 animate-neon-ping pointer-events-none"></div>
-          <div class="absolute inset-0 m-auto w-10 h-10 rounded-full border-2 border-[#fce803]/80 skater-radar-pulse pointer-events-none"></div>
-          <div class="absolute inset-0 m-auto w-4 h-4 rounded-full bg-[#fce803] shadow-[0_0_12px_#fce803] pointer-events-none"></div>
-
-          <!-- Circular Player Avatar with Cyberpunk Neon Border -->
-          <div class="relative z-10 w-9 h-9 rounded-full overflow-hidden border-2 border-[#fce803] shadow-[0_0_20px_rgba(252,232,3,0.95)] bg-[#090d12] flex items-center justify-center">
-            <!-- Level 2 Fallback: Skater Emoji / Icon -->
-            <div class="absolute inset-0 flex items-center justify-center text-sm font-bold text-[#fce803] bg-[#090d12]">
-              🛼
-            </div>
-            <!-- Level 1: Player Avatar Image (Hides on error to reveal Level 2) -->
-            ${
-              user.avatar
-                ? `<img src="${user.avatar}" alt="${user.nickname || 'Jogador'}" class="relative z-10 w-full h-full object-cover" onerror="this.style.display='none';" />`
-                : ''
-            }
-          </div>
-
-          <!-- "VOCÊ" Pill Badge -->
-          <div class="absolute -bottom-1 z-20 px-2 py-0.5 rounded-full bg-[#090d12] border border-[#fce803] text-[8px] font-black text-[#fce803] tracking-widest font-mono-stat shadow-lg uppercase whitespace-nowrap">
-            VOCÊ
-          </div>
-        </div>
-      `,
-      iconSize: [56, 56],
-      iconAnchor: [28, 28],
-      popupAnchor: [0, -28],
-    });
-  };
-
-  const getPlayerPopupContent = () => `
-    <div class="p-2 text-left min-w-[140px]">
-      <div class="flex items-center gap-1.5 mb-1">
-        <span class="inline-block w-2 h-2 rounded-full bg-[#fce803] animate-pulse"></span>
-        <span class="text-[10px] font-bold text-[#fce803] uppercase tracking-widest font-mono-stat">SUA POSIÇÃO GPS</span>
-      </div>
-      <p class="text-sm font-bold text-white uppercase font-display">${user.nickname}</p>
-      <div class="flex items-center justify-between text-[11px] text-slate-300 mt-1 pt-1.5 border-t border-white/10 gap-3 font-mono-stat font-bold">
-        <span>VEL: <b class="text-[#fce803] font-bold">${user.currentSpeedKmH} KM/H</b></span>
-        <span>STREAK: <b class="text-amber-400 font-bold">${user.streakDays}D</b></span>
-      </div>
-    </div>
-  `;
-
-  // Helper to render or update the player marker on the map
-  const updatePlayerMarker = (map: L.Map) => {
-    if (!map) return;
-    const coords = getActivePlayerCoords();
-    if (!coords) return;
-
-    try {
-      const icon = createPlayerIcon();
-      const popupContent = getPlayerPopupContent();
-
-      if (userMarkerRef.current) {
-        userMarkerRef.current.setLatLng(coords);
-        userMarkerRef.current.setIcon(icon);
-        userMarkerRef.current.setPopupContent(popupContent);
-      } else {
-        const marker = L.marker(coords, { icon, zIndexOffset: 3000 }).addTo(map);
-        marker.bindPopup(popupContent, { closeButton: false, autoPan: false });
-        userMarkerRef.current = marker;
-      }
-    } catch (err) {
-      console.warn('Error updating player marker:', err);
-    }
-  };
+  const activePlayerCoords = getActivePlayerCoords() || DEFAULT_CENTER;
 
   // Initialize Map
   useEffect(() => {
@@ -306,7 +236,7 @@ export const MapView: React.FC<MapViewProps> = ({
         minZoom: 10,
       });
 
-      // CartoDB Dark Matter tiles for ultra-slick dark urban aesthetic
+      // OpenStreetMap tiles
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         /* className removed to fix GPU artifact */
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -319,8 +249,10 @@ export const MapView: React.FC<MapViewProps> = ({
 
       mapInstanceRef.current = map;
 
-      // Immediately render player marker when map mounts if coordinates are ready
-      updatePlayerMarker(map);
+      // Pause auto-follow when user manually pans/drags the map; recenter button or new session re-enables it
+      map.on('dragstart', () => {
+        isFollowingUserRef.current = false;
+      });
 
       // Handle map clicks for zone creation
       map.on('click', (e: L.LeafletMouseEvent) => {
@@ -358,36 +290,87 @@ export const MapView: React.FC<MapViewProps> = ({
     };
   }, []);
 
-  // One-time Initial Centering on Player's Real GPS Coordinates when acquired
+  // Render & Update Clean User GPS Marker (Zero WebGL overhead)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    const coords = getActivePlayerCoords() || DEFAULT_CENTER;
+    const displayNick = user?.nickname || user?.name || 'Você';
+
+    if (!userMarkerRef.current) {
+      const gpsIcon = L.divIcon({
+        className: 'user-gps-puck-marker',
+        html: `
+          <div class="relative flex items-center justify-center w-10 h-10 pointer-events-none select-none">
+            <span class="absolute w-8 h-8 rounded-full bg-[#fce803]/30 animate-ping"></span>
+            <span class="absolute w-6 h-6 rounded-full bg-[#fce803]/25 border border-[#fce803]/50"></span>
+            <span class="relative w-3.5 h-3.5 rounded-full bg-[#fce803] border-2 border-[#050505] shadow-[0_0_12px_#fce803]"></span>
+          </div>
+        `,
+        iconSize: [40, 40],
+        iconAnchor: [20, 20],
+      });
+
+      const marker = L.marker(coords, {
+        icon: gpsIcon,
+        zIndexOffset: 2200,
+      }).addTo(map);
+      marker.bindPopup(
+        `<div class="text-xs font-black font-mono-stat text-yellow-400 uppercase px-1">${displayNick} (GPS)</div>`,
+        { closeButton: false, autoPan: false }
+      );
+      userMarkerRef.current = marker;
+    } else {
+      userMarkerRef.current.setLatLng(coords);
+    }
+  }, [playerLocation, userCoords, user?.nickname, user?.name]);
+
+  // Initial center + Continuous Follow-Device tracking when active
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
 
     const coords = getActivePlayerCoords();
-    if (coords && !hasInitiallyCenteredRef.current) {
+    if (!coords) return;
+
+    if (!hasInitiallyCenteredRef.current) {
       hasInitiallyCenteredRef.current = true;
       try {
         map.setView(coords, 16);
       } catch (e) {
         console.warn('SetView error:', e);
       }
-      updatePlayerMarker(map);
+      return;
     }
-  }, [playerLocation, userCoords]);
 
-  // Update User Location Marker when GPS / playerLocation or user profile updates
+    if (isFollowingUserRef.current && !viewedHistoricalSession && !isCreatingZone) {
+      try {
+        const center = map.getCenter();
+        const distMeters = center.distanceTo(L.latLng(coords[0], coords[1]));
+        if (distMeters >= 2.5) {
+          map.panTo(coords, { animate: true, duration: 0.45, noMoveStart: true });
+        }
+      } catch {
+        // ignore pan transient errors
+      }
+    }
+  }, [playerLocation, userCoords, viewedHistoricalSession, isCreatingZone]);
+
+  // Re-enable Follow-Device automatically whenever a skating session becomes active
   useEffect(() => {
-    const map = mapInstanceRef.current;
-    if (!map) return;
-    updatePlayerMarker(map);
-  }, [
-    playerLocation,
-    userCoords,
-    user.avatar,
-    user.nickname,
-    user.currentSpeedKmH,
-    user.streakDays,
-  ]);
+    if (isSessionActive && mapInstanceRef.current) {
+      isFollowingUserRef.current = true;
+      const coords = getActivePlayerCoords();
+      if (coords) {
+        try {
+          mapInstanceRef.current.panTo(coords, { animate: true, duration: 0.5 });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [isSessionActive]);
 
   // Render & Update Circular Zones
   useEffect(() => {
@@ -908,8 +891,21 @@ export const MapView: React.FC<MapViewProps> = ({
       }
 
       // 2. Sequential polyline trace (Neon glow + core line + animated flow dash)
-      if (rawCoords.length >= 2) {
-        const leafletCoords = rawCoords as L.LatLngTuple[];
+      // Connect seamlessly up to the skater's live filtered position during active session
+      const liveCoords = [...rawCoords];
+      if (isSessionActive && !viewedHistoricalSession && !redoReferenceSession) {
+        const livePos = getActivePlayerCoords();
+        if (livePos && liveCoords.length >= 1) {
+          const tail = liveCoords[liveCoords.length - 1];
+          const gapM = L.latLng(tail[0], tail[1]).distanceTo(L.latLng(livePos[0], livePos[1]));
+          if (gapM >= 1.2 && gapM <= 45) {
+            liveCoords.push(livePos);
+          }
+        }
+      }
+
+      if (liveCoords.length >= 2) {
+        const leafletCoords = liveCoords as L.LatLngTuple[];
 
         if (activityLayersRef.current.polyline && activityLayersRef.current.glowPolyline) {
           activityLayersRef.current.glowPolyline.setLatLngs(leafletCoords);
@@ -976,7 +972,7 @@ export const MapView: React.FC<MapViewProps> = ({
     } catch (err) {
       console.warn('Error rendering activity track:', err);
     }
-  }, [activityTrack, viewedHistoricalSession, redoReferenceSession]);
+  }, [activityTrack, playerLocation, isSessionActive, viewedHistoricalSession, redoReferenceSession]);
 
   // Render & Highlight Redo Route Original Reference Trace (Discreet translucent line + Start & End markers)
   useEffect(() => {
@@ -1392,6 +1388,7 @@ export const MapView: React.FC<MapViewProps> = ({
   // Center Map on User Position Trigger Effect
   useEffect(() => {
     if (centerTrigger > 0 && mapInstanceRef.current) {
+      isFollowingUserRef.current = true;
       const activeCoords = getActivePlayerCoords();
       const safeTarget: [number, number] =
         activeCoords || toValidLatLngTuple(userCoordsRef.current) || DEFAULT_CENTER;
@@ -1640,11 +1637,11 @@ export const MapView: React.FC<MapViewProps> = ({
 
   return (
     <div className="relative w-full h-full">
-      <div ref={mapContainerRef} className="w-full h-full z-0" />
-      
+      <div ref={mapContainerRef} className="w-full h-full" />
+
       {/* Zone creation map overlay hint */}
       {isCreatingZone && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 px-4 py-2 bg-[#000000]/95 border border-yellow-400 rounded-full shadow-[0_0_20px_rgba(252,232,3,0.4)] flex items-center gap-2 animate-bounce">
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[1050] px-4 py-2 bg-[#000000]/95 border border-yellow-400 rounded-full shadow-[0_0_20px_rgba(252,232,3,0.4)] flex items-center gap-2 animate-bounce">
           <span className="w-2.5 h-2.5 rounded-full bg-yellow-400 animate-ping" />
           <p className="text-xs font-bold text-yellow-300">
             Toque no mapa para posicionar a nova zona
